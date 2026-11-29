@@ -1,6 +1,7 @@
 package com.bot.commands.slash.voice
 
 import com.bot.commands.slash.ExtSlashCommandEvent
+import com.bot.commands.traditional.voice.PlayCommand
 import com.bot.utils.VinnyConfig
 import com.bot.voice.GuildVoiceProvider
 import com.bot.commands.control.SlashControlEvent
@@ -45,7 +46,7 @@ class PlaySlashCommand: VoiceSlashCommand() {
             }
             url = searchPrefix.plus(input)
         }
-        command.replyToCommand("\u231A Loading... `[" + input + "]`")
+        command.replyToCommand(PlayCommand.formatLoadingMessage(input))
         guildVoiceConnection.loadTrack(url, SlashControlEvent(command))
     }
 

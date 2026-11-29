@@ -22,18 +22,20 @@ class MoveTrackSlashCommand: VoiceSlashCommand() {
         val conn = provider.getGuildVoiceConnection(command.guild!!.idLong)
         if (conn == null) {
             command.replyGenericError()
+            return
         }
         val trackToMove = command.optString("track")
         val newPos = command.optLong("new-position")
-        val trackPos = trackToMove!!.toInt()
+        val trackPos = trackToMove?.trim()?.toIntOrNull()
+            ?: throw UserVisibleException("TRACK_MOVE_INVALID_TRACK")
 
         if (newPos < 0 || trackPos < 0) {
             throw UserVisibleException("TRACK_MOVE_NEG")
-        } else if (trackPos > conn!!.getQueuedTracks().size) {
+        } else if (trackPos >= conn.getQueuedTracks().size) {
             throw UserVisibleException("TRACK_MOVE_INVALID_TRACK")
         }
 
-        conn!!.moveTrack(trackPos, newPos.toInt())
+        conn.moveTrack(trackPos, newPos.toInt())
         command.replySuccessTranslated("TRACK_MOVED")
     }
 

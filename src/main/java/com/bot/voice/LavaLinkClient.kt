@@ -67,7 +67,7 @@ class LavaLinkClient private constructor() {
                 nodeHealth[it.node.name]?.recordEvent(it)
                 metricsManager!!.markLLTrackException(it, it.node.name)
                 val gConn = GuildVoiceProvider.getInstance().getGuildVoiceConnection(it.guildId)
-                gConn!!.markFailedLoad(it.track, it)
+                gConn?.markFailedLoad(it.track, it)
                 logger.warning("TRACK EXCEPTION EVENT: ${it.exception}")
             } catch (e: Exception) {
                 logger.severe("BIG BAD: Exception in client.on track exception ${e.message}")
@@ -79,12 +79,15 @@ class LavaLinkClient private constructor() {
             metricsManager!!.markWebsocketClose(it.code)
             logger.info("SOCKET: ${it.code}")
             if (it.code == 4006) {
-                var conn = GuildVoiceProvider.getInstance().getGuildVoiceConnection(it.guildId);
+                val conn = GuildVoiceProvider.getInstance().getGuildVoiceConnection(it.guildId)
+                if (conn == null) {
+                    return@subscribe
+                }
 
                 try {
-                    conn?.jdaReconnect()
+                    conn.jdaReconnect()
                 } catch (e: Exception) {
-                    conn!!.sendMessageToChannel("Something went really wrong, please contact Kikkia on the support server and include this: `${e.message}`.\nPlease try to load voice again :(")
+                    conn.sendMessageToChannel("Something went really wrong, please contact Kikkia on the support server and include this: `${e.message}`.\nPlease try to load voice again :(")
                     conn.cleanupPlayer()
                     e.printStackTrace()
                 }

@@ -643,19 +643,19 @@ class GuildVoiceConnection(val guild: Guild) {
     }
 
     private fun sendNowPlayingUpdate(msg: String) {
+        val textChannel = lastTextChannel ?: return
         // If we sent the last message in the channel then just edit it
-        lastTextChannel!!.history.retrievePast(1).queue { m ->
-            val lastMessage: Message = m[0]
-            val embed = FormattingUtils.getAudioTrackEmbed(trackProvider.getNowPlaying(), volume, trackProvider.getRepeateMode(), autoplay, getNodeName())
+        textChannel.history.retrievePast(1).queue { m ->
+            val currentTrack = trackProvider.getNowPlaying() ?: return@queue
+            val lastMessage: Message? = m.firstOrNull()
+            val embed = FormattingUtils.getAudioTrackEmbed(currentTrack, volume, trackProvider.getRepeateMode(), autoplay, getNodeName())
 
-            if (lastMessage.author.id == lastTextChannel!!.jda.selfUser.id && lastMessage.embeds.isNotEmpty()) {
+            if (lastMessage != null && lastMessage.author.id == textChannel.jda.selfUser.id && lastMessage.embeds.isNotEmpty()) {
                 lastMessage.editMessageEmbeds(embed).setComponents(actionBar()).setContent(msg).queue { this.nowPlayingMessage = it }
             } else {
                 // Delete our last playing message and put a new one at the bottom
-                if (this.nowPlayingMessage != null) {
-                    this.nowPlayingMessage!!.delete().queue({}, { println(it) })
-                }
-                lastTextChannel!!.sendMessageEmbeds(embed)
+                this.nowPlayingMessage?.delete()?.queue({}, { println(it) })
+                textChannel.sendMessageEmbeds(embed)
                     .addComponents(actionBar())
                     .addContent(msg)
                     .queue { this.nowPlayingMessage = it }
@@ -696,7 +696,8 @@ class GuildVoiceConnection(val guild: Guild) {
     }
 
     fun jdaReconnect() {
-        guild.jda.directAudioController.reconnect(guild.selfMember.voiceState!!.channel!!.asVoiceChannel())
+        val channel = guild.selfMember.voiceState?.channel ?: return
+        guild.jda.directAudioController.reconnect(channel)
     }
 
     fun reconnect() {
