@@ -8,18 +8,17 @@ import com.bot.utils.CommandCategories
 import com.jagrosh.jdautilities.commons.waiter.EventWaiter
 import com.jagrosh.jdautilities.menu.ButtonEmbedPaginator
 import java.sql.SQLException
+import java.util.concurrent.TimeUnit
 import java.util.stream.Collectors
 
-class MySubscriptionsSlashCommand(waiter: EventWaiter): BaseSlashCommand() {
+class MySubscriptionsSlashCommand(private val waiter: EventWaiter): BaseSlashCommand() {
 
     val rssDAO: RssDAO = RssDAO.getInstance()
-    val builder: ButtonEmbedPaginator.Builder = ButtonEmbedPaginator.Builder()
+
     init {
         this.name = "mysubscriptions"
         this.help = "Lists your active subscriptions"
         this.category = CommandCategories.SUBSCRIPTION
-        this.builder.setEventWaiter(waiter)
-        this.builder.wrapPageEnds(true)
         postInit()
     }
 
@@ -34,9 +33,15 @@ class MySubscriptionsSlashCommand(waiter: EventWaiter): BaseSlashCommand() {
 
             val strings = subscriptions.stream().map { obj: RssChannelSubscription -> obj.toEmbed() }
                 .collect(Collectors.toList())
-            builder.setItems(strings)
-            builder.setText("Subscriptions for ${command.user.asMention}")
-            builder.build().paginate(command.hook, 1)
+            ButtonEmbedPaginator.Builder()
+                .setEventWaiter(waiter)
+                .wrapPageEnds(true)
+                .setUsers(command.user)
+                .setTimeout(1, TimeUnit.MINUTES)
+                .setItems(strings)
+                .setText("Subscriptions for ${command.user.asMention}")
+                .build()
+                .paginate(command.hook, 1)
         } catch (throwable: SQLException) {
             logger.severe("Failed to get subs", throwable)
             throwable.printStackTrace()

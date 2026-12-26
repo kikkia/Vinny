@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit;
 
 public class GamesCommand extends GeneralCommand {
 
-    private final Paginator.Builder builder;
+    private final EventWaiter waiter;
     private static final int PAGINATOR_SIZE = 20;
 
     public GamesCommand(EventWaiter waiter) {
@@ -24,16 +24,7 @@ public class GamesCommand extends GeneralCommand {
         this.help = "Posts a list of all online members by the games they are playing.";
         this.aliases = new String[] {"game"};
         this.guildOnly = true;
-
-        builder = new Paginator.Builder()
-                .setColumns(1)
-                .setItemsPerPage(PAGINATOR_SIZE)
-                .useNumberedItems(false)
-                .showPageNumbers(true)
-                .setEventWaiter(waiter)
-                .setTimeout(60, TimeUnit.SECONDS)
-                .waitOnSinglePage(false)
-                .setFinalAction(message -> message.clearReactions().queue());
+        this.waiter = waiter;
     }
 
 
@@ -69,8 +60,19 @@ public class GamesCommand extends GeneralCommand {
         }
 
         List<String> gameList = FormattingUtils.getGamesPaginatedList(PAGINATOR_SIZE, gameMap);
-        builder.setText("**Games being played in " + commandEvent.getGuild().getName() + "**");
-        builder.setItems(gameList.toArray(new String[]{}));
-        builder.build().paginate(commandEvent.getChannel(), 1);
+        new Paginator.Builder()
+                .setColumns(1)
+                .setItemsPerPage(PAGINATOR_SIZE)
+                .useNumberedItems(false)
+                .showPageNumbers(true)
+                .setEventWaiter(waiter)
+                .setUsers(commandEvent.getAuthor())
+                .setTimeout(60, TimeUnit.SECONDS)
+                .waitOnSinglePage(false)
+                .setFinalAction(message -> message.clearReactions().queue(v -> {}, e -> {}))
+                .setText("**Games being played in " + commandEvent.getGuild().getName() + "**")
+                .setItems(gameList.toArray(new String[]{}))
+                .build()
+                .paginate(commandEvent.getChannel(), 1);
     }
 }

@@ -14,24 +14,14 @@ import java.util.concurrent.TimeUnit;
 public class ListSubscriptionsCommand extends GeneralCommand {
 
     private final RssDAO rssDAO;
-    private final Paginator.Builder builder;
+    private final EventWaiter waiter;
 
     public ListSubscriptionsCommand(EventWaiter waiter) {
         this.name = "listsubs";
         this.help = "Lists basic info for subs in the channel";
         this.guildOnly = true;
         this.rssDAO = RssDAO.getInstance();
-
-        this.builder = new Paginator.Builder()
-                .setColumns(1)
-                .setItemsPerPage(10)
-                .useNumberedItems(false)
-                .showPageNumbers(true)
-                .showPageNumbers(true)
-                .setEventWaiter(waiter)
-                .setTimeout(30, TimeUnit.SECONDS)
-                .waitOnSinglePage(false)
-                .setFinalAction(message -> message.clearReactions().queue());
+        this.waiter = waiter;
     }
 
     @Override
@@ -52,9 +42,19 @@ public class ListSubscriptionsCommand extends GeneralCommand {
         }
 
         List<String> subs = subscriptions.stream().map(RssChannelSubscription::toCondensedString).toList();
-        builder.setItems(subs.toArray(new String[]{}));
-        builder.setText("Subscriptions in channel");
-
-        builder.build().paginate(commandEvent.getChannel(), 1);
+        new Paginator.Builder()
+                .setColumns(1)
+                .setItemsPerPage(10)
+                .useNumberedItems(false)
+                .showPageNumbers(true)
+                .setEventWaiter(waiter)
+                .setUsers(commandEvent.getAuthor())
+                .setTimeout(30, TimeUnit.SECONDS)
+                .waitOnSinglePage(false)
+                .setFinalAction(message -> message.clearReactions().queue(v -> {}, e -> {}))
+                .setItems(subs.toArray(new String[]{}))
+                .setText("Subscriptions in channel")
+                .build()
+                .paginate(commandEvent.getChannel(), 1);
     }
 }

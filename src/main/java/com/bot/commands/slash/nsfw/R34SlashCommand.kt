@@ -29,15 +29,39 @@ class R34SlashCommand: NsfwSlashCommand() {
             command.replyWarningTranslated("DISCORD_BANNED_TERMS")
             return
         }
-        val refreshButton = Button.primary("refresh-r34-$search", Emoji.fromUnicode("\uD83D\uDD04"))
-        command.replyWithActionBar(R34Utils.getPostForSearch(search), ActionRow.of(refreshButton))
+        val post = R34Utils.getPostForSearch(search)
+        val refreshButtonId = "refresh-r34-$search"
+        if (refreshButtonId.length <= 100) {
+            val refreshButton = Button.primary(refreshButtonId, Emoji.fromUnicode("\uD83D\uDD04"))
+            command.replyWithActionBar(post, ActionRow.of(refreshButton))
+        } else {
+            command.replyToCommand(post)
+        }
     }
 
     override fun onAutoComplete(event: CommandAutoCompleteInteractionEvent?) {
-        val choices: List<Choice> = R34Utils.getAutocomplete(event!!.focusedOption.value).map { Choice(it.first, it.second) }
-        if (choices.isNotEmpty()) {
-            event.replyChoices(choices).queue()
+        if (event == null) return
+        val choices: List<Choice> = try {
+            val value = event.focusedOption.value
+            if (value.isBlank()) {
+                emptyList()
+            } else {
+                toChoices(R34Utils.getAutocomplete(value))
+            }
+        } catch (_: Exception) {
+            emptyList()
         }
+        event.replyChoices(choices).queue({}, {})
         super.onAutoComplete(event)
+    }
+
+    companion object {
+        @JvmStatic
+        fun toChoices(pairs: List<Pair<String, String>>): List<Choice> {
+            return pairs
+                .filter { it.first.isNotBlank() && it.second.isNotBlank() }
+                .take(25)
+                .map { Choice(it.first.take(100), it.second.take(100)) }
+        }
     }
 }

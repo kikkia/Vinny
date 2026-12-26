@@ -12,9 +12,7 @@ import datadog.trace.api.Trace
 import net.dv8tion.jda.api.entities.User
 import java.util.concurrent.TimeUnit
 
-class PermissionsCommand(waiter: EventWaiter) : GeneralCommand() {
-
-    private val builder: Paginator.Builder
+class PermissionsCommand(private val waiter: EventWaiter) : GeneralCommand() {
 
     init {
         this.name = "perms"
@@ -22,16 +20,6 @@ class PermissionsCommand(waiter: EventWaiter) : GeneralCommand() {
         this.arguments = "<User ID> or nothing for self"
         this.guildOnly = true
         this.aliases = arrayOf("perm", "permissions", "permission")
-
-        builder = Paginator.Builder()
-                .setColumns(1)
-                .setItemsPerPage(10)
-                .useNumberedItems(false)
-                .showPageNumbers(true)
-                .setEventWaiter(waiter)
-                .setTimeout(30, TimeUnit.SECONDS)
-                .waitOnSinglePage(false)
-                .setFinalAction { message -> message.clearReactions().queue() }
     }
 
     @Trace(operationName = "executeCommand", resourceName = "Permissions")
@@ -60,9 +48,6 @@ class PermissionsCommand(waiter: EventWaiter) : GeneralCommand() {
             return
         }
 
-        builder.setText("Permissions for " + member.effectiveName)
-                .setUsers(commandEvent.author)
-                .setColor(commandEvent.selfMember.color)
         val perms = ArrayList<String>()
 
         for (p in member.permissions) {
@@ -96,8 +81,20 @@ class PermissionsCommand(waiter: EventWaiter) : GeneralCommand() {
             perms.add(b.toString())
         }
 
-        builder.setItems(*perms.toTypedArray())
-
-        builder.build().paginate(commandEvent.channel, 1)
+        Paginator.Builder()
+            .setColumns(1)
+            .setItemsPerPage(10)
+            .useNumberedItems(false)
+            .showPageNumbers(true)
+            .setEventWaiter(waiter)
+            .setUsers(commandEvent.author)
+            .setTimeout(30, TimeUnit.SECONDS)
+            .waitOnSinglePage(false)
+            .setFinalAction { message -> message.clearReactions().queue({}, {}) }
+            .setText("Permissions for " + member.effectiveName)
+            .setColor(commandEvent.selfMember.color)
+            .setItems(*perms.toTypedArray())
+            .build()
+            .paginate(commandEvent.channel, 1)
     }
 }

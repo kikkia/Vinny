@@ -1,62 +1,87 @@
 package com.bot.consumers;
 
+import net.dv8tion.jda.api.entities.Guild;
+import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.Role;
 import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberJoinEvent;
 
-import java.util.Arrays;
-import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 public class ReRoleConsumer implements Consumer<GuildMemberJoinEvent> {
 
-    private final List<Role> roles;
+    private final List<Long> roleIds;
     private final MessageChannel channel;
 
     public ReRoleConsumer(List<Role> roles, MessageChannel channel) {
-        this.roles = roles;
+        this(roles == null ? Collections.emptyList() : roles.stream()
+                .filter(Objects::nonNull)
+                .map(Role::getIdLong)
+                .distinct()
+                .collect(Collectors.toList()), channel, true);
+    }
+
+    private ReRoleConsumer(List<Long> roleIds, MessageChannel channel, boolean byIds) {
+        this.roleIds = roleIds == null ? Collections.emptyList() : roleIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
         this.channel = channel;
     }
 
+    public static ReRoleConsumer forRoleIds(List<Long> roleIds, MessageChannel channel) {
+        return new ReRoleConsumer(roleIds, channel, true);
+    }
+
     @Override
-    public void accept(GuildMemberJoinEvent guildMemberJoinEvent) {
-        Map<String, Boolean> results = new HashMap<>();
-        for (Role r : roles) {
-            guildMemberJoinEvent.getGuild().addRoleToMember(guildMemberJoinEvent.getMember(), r).queue(
-                    (v) -> results.put(r.getName(), true),
-                    (v) -> results.put(r.getName(), false));
-        }
-
-        // Wait for all of the role assignments to finish and alert the user if anything failed.
-        long start = System.currentTimeMillis();
-        while (roles.size() != results.size() && System.currentTimeMillis() - start < 1000L * roles.size()) {
-            try {
-                Thread.sleep(250);
-            } catch (InterruptedException e) {
-                e.printStackTrace();
-            }
-        }
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("Welcome back from the dead ")
-                .append(guildMemberJoinEvent.getUser().getAsMention())
-                .append(". ");
-
-        List<String> failedRoles = results.entrySet().stream()
-                .filter(e -> !e.getValue())
-                .map(Map.Entry::getKey)
+    public void accept(GuildMemberJoinEvent event) {
+        Guild guild = event.getGuild();
+        Member member = event.getMember();
+        List<Role> rolesToAssign = roleIds.stream()
+                .map(guild::getRoleById)
+                .filter(r -> r != null && !r.isManaged() && guild.getSelfMember().canInteract(r))
                 .collect(Collectors.toList());
 
-        if (failedRoles.size() == roles.size()) {
-            sb.append("I tried to reassign your roles, but I was unable to reassign any :/");
-        } else if (failedRoles.size() > 0) {
-            sb.append("I tried to reassign your roles but failed to re-add ")
-                    .append(Arrays.toString(failedRoles.toArray()));
+        if (rolesToAssign.isEmpty()) {
+            channel.sendMessage("Welcome back from the dead " + event.getUser().getAsMention() + ".").queue();
+            return;
         }
 
-        channel.sendMessage(sb.toString()).queue();
+        Map<Long, String> failedRoles = new ConcurrentHashMap<>();
+        List<CompletableFuture<Void>> futures = new ArrayList<>(rolesToAssign.size());
+        for (Role r : rolesToAssign) {
+            CompletableFuture<Void> future = guild.addRoleToMember(member, r)
+                    .submit()
+                    .handle((v, ex) -> {
+                        if (ex != null) {
+                            failedRoles.put(r.getIdLong(), r.getName());
+                        }
+                        return null;
+                    });
+            futures.add(future);
+        }
+
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
+                .whenComplete((v, ex) -> {
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("Welcome back from the dead ")
+                            .append(event.getUser().getAsMention())
+                            .append(". ");
+                    if (failedRoles.size() == rolesToAssign.size()) {
+                        sb.append("I tried to reassign your roles, but I was unable to reassign any :/");
+                    } else if (!failedRoles.isEmpty()) {
+                        sb.append("I tried to reassign your roles but failed to re-add ")
+                                .append(failedRoles.values());
+                    }
+                    channel.sendMessage(sb.toString()).queue();
+                });
     }
 }

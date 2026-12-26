@@ -10,12 +10,13 @@ import com.jagrosh.jdautilities.menu.ButtonEmbedPaginator
 import net.dv8tion.jda.api.interactions.commands.OptionType
 import net.dv8tion.jda.api.interactions.commands.build.OptionData
 import java.sql.SQLException
+import java.util.concurrent.TimeUnit
 import java.util.stream.Collectors
 
-class SubscriptionsSlashCommand(waiter: EventWaiter) : BaseSlashCommand() {
+class SubscriptionsSlashCommand(private val waiter: EventWaiter) : BaseSlashCommand() {
 
     val rssDAO: RssDAO = RssDAO.getInstance()
-    val builder: ButtonEmbedPaginator.Builder = ButtonEmbedPaginator.Builder()
+
     init {
         this.name = "subscriptions"
         this.help = "Lists active subscriptions"
@@ -24,8 +25,6 @@ class SubscriptionsSlashCommand(waiter: EventWaiter) : BaseSlashCommand() {
             OptionData(OptionType.BOOLEAN, "whole-guild", "Get subs for the whole guild", false)
         )
         this.category = CommandCategories.SUBSCRIPTION
-        this.builder.setEventWaiter(waiter)
-        this.builder.wrapPageEnds(true)
     }
 
     override fun runCommand(command: ExtSlashCommandEvent) {
@@ -43,11 +42,16 @@ class SubscriptionsSlashCommand(waiter: EventWaiter) : BaseSlashCommand() {
 
             val strings = subscriptions.stream().map { obj: RssChannelSubscription -> obj.toEmbed() }
                 .collect(Collectors.toList())
-            builder.setItems(strings)
             val context = if (wholeGuild) command.guild!!.name else effectiveChannel.name
-            builder.setText("Subscriptions in $context")
-
-            builder.build().paginate(command.hook, 1)
+            ButtonEmbedPaginator.Builder()
+                .setEventWaiter(waiter)
+                .wrapPageEnds(true)
+                .setUsers(command.user)
+                .setTimeout(1, TimeUnit.MINUTES)
+                .setItems(strings)
+                .setText("Subscriptions in $context")
+                .build()
+                .paginate(command.hook, 1)
         } catch (throwable: SQLException) {
             logger.severe("Failed to get subs", throwable)
             throwable.printStackTrace()

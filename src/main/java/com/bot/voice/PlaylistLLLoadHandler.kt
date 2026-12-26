@@ -41,7 +41,11 @@ class PlaylistLLLoadHandler(private val guildVoiceConnection: GuildVoiceConnecti
     }
 
     override fun noMatches() {
-        event.replyWarning("Track, ${tracks[index]} had no matches.")
+        try {
+            guildVoiceConnection.queuePlaylistTrack(null, event, loadingMessage, tracks, index, failedCount + 1)
+        } catch (e: UserVisibleException) {
+            event.replyWarning(Translator.getInstance().translate(e.outputId, event.getGuild().locale.locale))
+        }
     }
 
     override fun loadFailed(result: LoadFailed) {

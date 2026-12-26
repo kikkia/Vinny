@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
 public class GetScheduledCommand extends GeneralCommand {
 
     private final ScheduledCommandDAO scheduledCommandDAO;
-    private final Paginator.Builder builder;
+    private final EventWaiter waiter;
 
     public GetScheduledCommand(EventWaiter waiter) {
         this.name = "scheduled";
@@ -25,17 +25,7 @@ public class GetScheduledCommand extends GeneralCommand {
         this.arguments = "<{g} or {c} or {me}";
         this.guildOnly = true;
         this.scheduledCommandDAO = ScheduledCommandDAO.getInstance();
-
-        this.builder = new Paginator.Builder()
-                .setColumns(1)
-                .setItemsPerPage(1)
-                .useNumberedItems(false)
-                .showPageNumbers(true)
-                .showPageNumbers(true)
-                .setEventWaiter(waiter)
-                .setTimeout(30, TimeUnit.SECONDS)
-                .waitOnSinglePage(false)
-                .setFinalAction(message -> message.clearReactions().queue());
+        this.waiter = waiter;
     }
 
     @Override
@@ -70,9 +60,19 @@ public class GetScheduledCommand extends GeneralCommand {
         }
 
         List<String> strings = commandList.stream().map(ScheduledCommand::toString).collect(Collectors.toList());
-        builder.setItems(strings.toArray(new String[]{}));
-        builder.setText("Scheduled commands in context");
-
-        builder.build().paginate(commandEvent.getChannel(), 1);
+        new Paginator.Builder()
+                .setColumns(1)
+                .setItemsPerPage(1)
+                .useNumberedItems(false)
+                .showPageNumbers(true)
+                .setEventWaiter(waiter)
+                .setUsers(commandEvent.getAuthor())
+                .setTimeout(30, TimeUnit.SECONDS)
+                .waitOnSinglePage(false)
+                .setFinalAction(message -> message.clearReactions().queue(v -> {}, e -> {}))
+                .setItems(strings.toArray(new String[]{}))
+                .setText("Scheduled commands in context")
+                .build()
+                .paginate(commandEvent.getChannel(), 1);
     }
 }

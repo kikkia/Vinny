@@ -9,8 +9,7 @@ import com.jagrosh.jdautilities.menu.Paginator
 import datadog.trace.api.Trace
 import java.util.concurrent.TimeUnit
 
-class ListTracksCommand(waiter: EventWaiter) : VoiceCommand() {
-    private val builder: Paginator.Builder
+class ListTracksCommand(private val waiter: EventWaiter) : VoiceCommand() {
 
     @Trace(operationName = "executeCommand", resourceName = "ListTracks")
     override fun executeCommand(commandEvent: CommandEvent) {
@@ -33,23 +32,25 @@ class ListTracksCommand(waiter: EventWaiter) : VoiceCommand() {
         tracks.forEach {
             trackNames.add("${trackNames.size}: ${it.track.info.title}")
         }
-        builder.setText("Tracks in the queue")
-                .setColor(commandEvent.selfMember.color)
-        builder.setItems(*trackNames.toTypedArray())
-        builder.build().paginate(commandEvent.channel, 1)
+        Paginator.Builder()
+            .setColumns(1)
+            .setItemsPerPage(15)
+            .useNumberedItems(false)
+            .showPageNumbers(true)
+            .setEventWaiter(waiter)
+            .setUsers(commandEvent.author)
+            .setTimeout(30, TimeUnit.SECONDS)
+            .waitOnSinglePage(false)
+            .setFinalAction { message -> message.clearReactions().queue({}, {}) }
+            .setText("Tracks in the queue")
+            .setColor(commandEvent.selfMember.color)
+            .setItems(*trackNames.toTypedArray())
+            .build()
+            .paginate(commandEvent.channel, 1)
     }
 
     init {
         name = "list"
         aliases = arrayOf("playlist", "lists", "queue")
-        builder = Paginator.Builder()
-                .setColumns(1)
-                .setItemsPerPage(15)
-                .useNumberedItems(false)
-                .showPageNumbers(true)
-                .setEventWaiter(waiter)
-                .setTimeout(30, TimeUnit.SECONDS)
-                .waitOnSinglePage(false)
-                .setFinalAction { message -> message.clearReactions().queue() }
     }
 }

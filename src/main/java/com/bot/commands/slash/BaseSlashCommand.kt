@@ -19,6 +19,8 @@ abstract class BaseSlashCommand : SlashCommand() {
     protected val guildDAO: GuildDAO = GuildDAO.getInstance()
     protected val userDAO: UserDAO = UserDAO.getInstance()
 
+    protected open val ephemeral: Boolean = false
+
     init {
         guildOnly = true
     }
@@ -35,31 +37,37 @@ abstract class BaseSlashCommand : SlashCommand() {
     }
 
     override fun execute(command: SlashCommandEvent?) {
-        command!!.deferReply().queue()
+        command!!.deferReply(ephemeral).queue(
+            {
+                val scope = CoroutineScope(Dispatchers.Default)
+
+                scope.launch {
+                    val commandEvent = ExtSlashCommandEvent.fromCommandEvent(command)
+                    try {
+                        preExecute(commandEvent)
+                        runCommand(ExtSlashCommandEvent.fromCommandEvent(command))
+                        postExecute(commandEvent)
+                    } catch (e: UserVisibleException) {
+                        commandEvent.replyWarningTranslated(e.outputId)
+                    } catch (e: UserExposableException) {
+                        commandEvent.replyWarning(e.message ?: "Unable to run command.")
+                    } catch (e: Exception) {
+                        logger.severe("Failed slash command", e)
+                        commandEvent.replyGenericError()
+                    }
+                }
+            },
+            {
+                logger.warning("Failed to defer slash command ${this.name}: ${it.message}", it as? Exception)
+            }
+        )
         metrics!!.markCommand(this.name, this.category.name, command.user, command.guild,
             scheduled = false,
             slash = true
         )
-        val scope = CoroutineScope(Dispatchers.Default)
-
-        scope.launch {
-            val commandEvent = ExtSlashCommandEvent.fromCommandEvent(command)
-            try {
-                preExecute(commandEvent)
-                runCommand(ExtSlashCommandEvent.fromCommandEvent(command))
-                postExecute(commandEvent)
-            } catch (e: UserVisibleException) {
-                commandEvent.replyWarningTranslated(e.outputId)
-            } catch (e: UserExposableException) {
-                commandEvent.replyWarning(e.message ?: "Unable to run command.")
-            } catch (e: Exception) {
-                logger.severe("Failed slash command", e)
-                commandEvent.replyGenericError()
-            }
-        }
 
         // Update last command used timestamp for eventual stale guild purge
-        guildDAO.updateLastCommandRanTime(command.guild!!.id)
+        command.guild?.id?.let { guildDAO.updateLastCommandRanTime(it) }
         userDAO.updateLastCommandRanTime(command.user.id)
     }
 

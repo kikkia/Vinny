@@ -5,17 +5,15 @@ import com.bot.db.PlaylistDAO
 import com.bot.models.Playlist
 import com.jagrosh.jdautilities.commons.waiter.EventWaiter
 import com.jagrosh.jdautilities.menu.ButtonEmbedPaginator
+import java.util.concurrent.TimeUnit
 import java.util.stream.Collectors
 
-class ListPlaylistsSlashCommand(waiter: EventWaiter): VoiceSlashCommand() {
+class ListPlaylistsSlashCommand(private val waiter: EventWaiter): VoiceSlashCommand() {
     private val playlistDAO = PlaylistDAO.getInstance()
-    val builder: ButtonEmbedPaginator.Builder = ButtonEmbedPaginator.Builder()
 
     init {
         this.name = "playlists"
         this.help = "Lists all playlists you can use"
-        this.builder.setEventWaiter(waiter)
-        this.builder.wrapPageEnds(true)
         postInit()
     }
 
@@ -24,7 +22,7 @@ class ListPlaylistsSlashCommand(waiter: EventWaiter): VoiceSlashCommand() {
         playlists.addAll(playlistDAO.getPlaylistsForUser(command.user.id))
 
         if (playlists.isEmpty()) {
-            command.replyWarningTranslated("VOICE_PLAYLISTS_NONE_FOUND")
+            command.replyWarningTranslated("VOICE_PLAYLIST_NONE_FOUND")
             return
         }
 
@@ -32,8 +30,14 @@ class ListPlaylistsSlashCommand(waiter: EventWaiter): VoiceSlashCommand() {
             val scope = if (obj.ownerID == command.user.id) "Your" else "Guild"
             "$scope $obj"
         }.collect(Collectors.toList())
-        builder.setItems(*list.toTypedArray())
-        builder.setText("Playlists available")
-        builder.build().paginate(command.hook, 1)
+        ButtonEmbedPaginator.Builder()
+            .setEventWaiter(waiter)
+            .wrapPageEnds(true)
+            .setUsers(command.user)
+            .setTimeout(1, TimeUnit.MINUTES)
+            .setItems(*list.toTypedArray())
+            .setText("Playlists available")
+            .build()
+            .paginate(command.hook, 1)
     }
 }

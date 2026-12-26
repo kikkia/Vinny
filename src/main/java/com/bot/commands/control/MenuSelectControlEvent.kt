@@ -37,7 +37,7 @@ class MenuSelectControlEvent(private val event: StringSelectInteractionEvent): C
     }
 
     override fun getArgs(): String {
-        TODO("Not yet implemented")
+        return event.values.firstOrNull() ?: ""
     }
 
     override fun getSource(): CommandControlSource {

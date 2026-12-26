@@ -18,23 +18,14 @@ public class AliasesCommand extends GeneralCommand {
 
     private final GuildDAO guildDAO;
     private final AliasDAO aliasDAO;
-    private final Paginator.Builder builder;
+    private final EventWaiter waiter;
 
     public AliasesCommand(EventWaiter waiter) {
         this.name = "aliases";
         this.help = "Shows a list of all aliases available to you";
         this.aliasDAO = AliasDAO.getInstance();
         this.guildDAO = GuildDAO.getInstance();
-
-        builder = new Paginator.Builder()
-                .setColumns(1)
-                .setItemsPerPage(10)
-                .useNumberedItems(true)
-                .showPageNumbers(true)
-                .setEventWaiter(waiter)
-                .setTimeout(30, TimeUnit.SECONDS)
-                .waitOnSinglePage(false)
-                .setFinalAction(message -> message.clearReactions().queue());
+        this.waiter = waiter;
     }
 
     @Override
@@ -54,8 +45,19 @@ public class AliasesCommand extends GeneralCommand {
             aliases.add(entry.getKey() + " -> " + entry.getValue().getCommand());
         }
 
-        builder.setText("Aliases you can use here: ");
-        builder.setItems(aliases.toArray(new String[]{}));
-        builder.build().paginate(commandEvent.getChannel(), 1);
+        new Paginator.Builder()
+                .setColumns(1)
+                .setItemsPerPage(10)
+                .useNumberedItems(true)
+                .showPageNumbers(true)
+                .setEventWaiter(waiter)
+                .setUsers(commandEvent.getAuthor())
+                .setTimeout(30, TimeUnit.SECONDS)
+                .waitOnSinglePage(false)
+                .setFinalAction(message -> message.clearReactions().queue(v -> {}, e -> {}))
+                .setText("Aliases you can use here: ")
+                .setItems(aliases.toArray(new String[]{}))
+                .build()
+                .paginate(commandEvent.getChannel(), 1);
     }
 }

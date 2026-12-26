@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
 public class SubscriptionsCommand extends GeneralCommand {
 
     private final RssDAO rssDAO;
-    private final Paginator.Builder builder;
+    private final EventWaiter waiter;
 
     public SubscriptionsCommand(EventWaiter waiter) {
         this.name = "subscriptions";
@@ -25,17 +25,7 @@ public class SubscriptionsCommand extends GeneralCommand {
         this.arguments = "<{c} or {me}>";
         this.guildOnly = true;
         this.rssDAO = RssDAO.getInstance();
-
-        this.builder = new Paginator.Builder()
-                .setColumns(1)
-                .setItemsPerPage(1)
-                .useNumberedItems(false)
-                .showPageNumbers(true)
-                .showPageNumbers(true)
-                .setEventWaiter(waiter)
-                .setTimeout(30, TimeUnit.SECONDS)
-                .waitOnSinglePage(false)
-                .setFinalAction(message -> message.clearReactions().queue());
+        this.waiter = waiter;
     }
 
     @Override
@@ -67,10 +57,20 @@ public class SubscriptionsCommand extends GeneralCommand {
         }
 
         List<String> strings = subscriptions.stream().map(RssChannelSubscription::toString).collect(Collectors.toList());
-        builder.setItems(strings.toArray(new String[]{}));
-        builder.setText("Subscriptions in context");
-
-        builder.build().paginate(commandEvent.getChannel(), 1);
+        new Paginator.Builder()
+                .setColumns(1)
+                .setItemsPerPage(1)
+                .useNumberedItems(false)
+                .showPageNumbers(true)
+                .setEventWaiter(waiter)
+                .setUsers(commandEvent.getAuthor())
+                .setTimeout(30, TimeUnit.SECONDS)
+                .waitOnSinglePage(false)
+                .setFinalAction(message -> message.clearReactions().queue(v -> {}, e -> {}))
+                .setItems(strings.toArray(new String[]{}))
+                .setText("Subscriptions in context")
+                .build()
+                .paginate(commandEvent.getChannel(), 1);
     }
 }
 

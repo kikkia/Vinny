@@ -2,12 +2,17 @@ package com.bot.commands.slash.voice
 
 import com.bot.commands.slash.ExtSlashCommandEvent
 import com.bot.db.PlaylistDAO
+import com.bot.i18n.Translator
+import com.bot.models.Playlist
 import net.dv8tion.jda.api.components.actionrow.ActionRow
 import net.dv8tion.jda.api.components.selections.StringSelectMenu
 
 class LoadPlaylistSlashCommand: VoiceSlashCommand() {
-    
+
     private val playlistDAO = PlaylistDAO.getInstance()
+
+    public override val ephemeral: Boolean
+        get() = true
 
     init {
         this.name = "load-playlist"
@@ -16,21 +21,36 @@ class LoadPlaylistSlashCommand: VoiceSlashCommand() {
     }
 
     override fun runCommand(command: ExtSlashCommandEvent) {
-        val playlists = playlistDAO.getPlaylistsForGuild(command.guild!!.id)
-        playlists.addAll(playlistDAO.getPlaylistsForUser(command.user.id))
+        val guildPlaylists = playlistDAO.getPlaylistsForGuild(command.guild!!.id).orEmpty()
+        val userPlaylists = playlistDAO.getPlaylistsForUser(command.user.id).orEmpty()
+        val playlists = (guildPlaylists + userPlaylists).distinctBy { it.id }
         if (playlists.isEmpty()) {
             command.replyWarningTranslated("NO_SAVED_PLAYLISTS_FOUND")
             return
         }
-        val selectBuilder = StringSelectMenu.create("loadplaylist-" + command.user.id)
-        for (p in playlists) {
-            val desc = if (p.ownerID == command.user.id)
-                translator.translate("YOUR_PLAYLIST", command.userLocale.locale, p.getTracks()!!.size.toString())
-            else
-                translator.translate("GUILD_PLAYLIST", command.userLocale.locale, p.getTracks()!!.size.toString())
+        val selectMenu = buildPlaylistSelectMenu(command.user.id, playlists, command.userLocale.locale, translator)
+        command.replyTranslatedWithActionBar("CHOOSE_PLAYLIST", ActionRow.of(selectMenu), true)
+    }
 
-            selectBuilder.addOption(p.name!!, p.id.toString(), desc)
+    companion object {
+        fun buildPlaylistSelectMenu(
+            userId: String,
+            playlists: List<Playlist>,
+            locale: String,
+            translator: Translator.BotTranslator
+        ): StringSelectMenu {
+            val selectBuilder = StringSelectMenu.create("loadplaylist-$userId")
+            for (p in playlists.distinctBy { it.id }.take(25)) {
+                val trackCount = p.getTracks().orEmpty().size.toString()
+                val desc = if (p.ownerID == userId)
+                    translator.translate("YOUR_PLAYLIST", locale, trackCount)
+                else
+                    translator.translate("GUILD_PLAYLIST", locale, trackCount)
+
+                val label = (p.name?.takeIf { it.isNotBlank() } ?: "Playlist #${p.id}").take(100)
+                selectBuilder.addOption(label, p.id.toString(), desc.take(100))
+            }
+            return selectBuilder.build()
         }
-        command.replyTranslatedWithActionBar("CHOOSE_PLAYLIST", ActionRow.of(selectBuilder.build()), true)
     }
 }

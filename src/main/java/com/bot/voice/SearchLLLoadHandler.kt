@@ -43,7 +43,6 @@ class SearchLLLoadHandler(private val guildVoiceConnection: GuildVoiceConnection
             return
         }
         builder.setCancel { }
-            .setChoices(*arrayOfNulls(0))
             .setUsers(event.getAuthor())
             .setText("Results from search:")
             .setSelection { _: Message?, i: Int ->
@@ -59,7 +58,6 @@ class SearchLLLoadHandler(private val guildVoiceConnection: GuildVoiceConnection
                     return@setSelection
                 }
             }
-            .setUsers(event.getAuthor())
             .setTimeout(2, TimeUnit.MINUTES)
         var i = 0
         while (i < 5 && i < result.tracks.size) {

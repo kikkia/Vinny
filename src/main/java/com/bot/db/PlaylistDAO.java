@@ -69,15 +69,8 @@ public class PlaylistDAO {
 	}
 
 	public Playlist getPlaylistForUserById(String userId, int playlistId) {
-		String query = "Select p.id, p.name, pt.position, t.url, t.title FROM playlist p LEFT JOIN playlist_track pt ON p.id = pt.playlist LEFT JOIN track t ON t.id = pt.track WHERE p.user_id = ? AND p.id = " + playlistId;
-		// Kind of a hack, since only one playlist should be returned by the search we just take the first.
-		try {
-			return getPlaylistsFromQuery(userId, query).get(0);
-		}
-		// Catches if no results returned then the list will be null, nullpointer will be caught and passed up.
-		catch (NullPointerException | IndexOutOfBoundsException e) {
-			return null;
-		}
+		String query = "SELECT p.id, p.name, pt.position, t.url, t.title FROM playlist p LEFT JOIN playlist_track pt ON p.id = pt.playlist LEFT JOIN track t ON t.id = pt.track WHERE p.user_id = ? AND p.id = ?";
+		return getPlaylistByOwnerAndId(userId, playlistId, query);
 	}
 
 	public Playlist getPlaylistForGuildByName(String guildId, String playlistName) {
@@ -93,13 +86,67 @@ public class PlaylistDAO {
 	}
 
 	public Playlist getPlaylistForGuildById(String guildId, int playlistId) {
-		String query = "Select p.id, p.name, pt.position, t.url, t.title FROM playlist p LEFT JOIN playlist_track pt ON p.id = pt.playlist LEFT JOIN track t ON t.id = pt.track WHERE p.guild = ? AND p.id = " + playlistId;
-		// Kind of a hack, since only one playlist should be returned by the search we just take the first.
-		try {
-			return getPlaylistsFromQuery(guildId, query).get(0);
+		String query = "SELECT p.id, p.name, pt.position, t.url, t.title FROM playlist p LEFT JOIN playlist_track pt ON p.id = pt.playlist LEFT JOIN track t ON t.id = pt.track WHERE p.guild = ? AND p.id = ?";
+		return getPlaylistByOwnerAndId(guildId, playlistId, query);
+	}
+
+	public Playlist getPlaylistByIdForUserOrGuild(int playlistId, String userId, String guildId) {
+		String query = "SELECT p.id, p.name, COALESCE(p.user_id, p.guild) AS owner_id, pt.position, t.url, t.title FROM playlist p LEFT JOIN playlist_track pt ON p.id = pt.playlist LEFT JOIN track t ON t.id = pt.track WHERE p.id = ? AND (p.user_id = ? OR p.guild = ?)";
+		try (Connection conn = write.getConnection();
+			 PreparedStatement statement = conn.prepareStatement(query)) {
+			statement.setInt(1, playlistId);
+			statement.setString(2, userId);
+			statement.setString(3, guildId);
+			try (ResultSet set = statement.executeQuery()) {
+				Playlist playlist = null;
+				while (set.next()) {
+					int id = set.getInt("id");
+					String playlistName = set.getString("name");
+					String ownerId = set.getString("owner_id");
+					int trackPosition = set.getInt("position");
+					String trackUrl = set.getString("url");
+					String trackTitle = set.getString("title");
+
+					if (playlist == null) {
+						playlist = new Playlist(id, ownerId, playlistName, new ArrayList<>());
+					}
+					if (trackUrl != null) {
+						playlist.addTrack(new AudioTrack(trackUrl, trackTitle != null ? trackTitle : "", trackPosition));
+					}
+				}
+				return playlist;
+			}
+		} catch (SQLException e) {
+			LOGGER.log(Level.WARNING, "Failed to get playlist by id for user or guild", e);
+			return null;
 		}
-		// Catches if no results returned then the list will be null, nullpointer will be caught and passed up.
-		catch (NullPointerException | IndexOutOfBoundsException e) {
+	}
+
+	private Playlist getPlaylistByOwnerAndId(String ownerId, int playlistId, String query) {
+		try (Connection conn = write.getConnection();
+			 PreparedStatement statement = conn.prepareStatement(query)) {
+			statement.setString(1, ownerId);
+			statement.setInt(2, playlistId);
+			try (ResultSet set = statement.executeQuery()) {
+				Playlist playlist = null;
+				while (set.next()) {
+					int id = set.getInt("id");
+					String playlistName = set.getString("name");
+					int trackPosition = set.getInt("position");
+					String trackUrl = set.getString("url");
+					String trackTitle = set.getString("title");
+
+					if (playlist == null) {
+						playlist = new Playlist(id, ownerId, playlistName, new ArrayList<>());
+					}
+					if (trackUrl != null) {
+						playlist.addTrack(new AudioTrack(trackUrl, trackTitle != null ? trackTitle : "", trackPosition));
+					}
+				}
+				return playlist;
+			}
+		} catch (SQLException e) {
+			LOGGER.log(Level.WARNING, "Failed to get playlist by owner and id", e);
 			return null;
 		}
 	}
@@ -131,14 +178,14 @@ public class PlaylistDAO {
 	public boolean addTrackToPlaylistForUserById(String userId, int playlistId, BaseAudioTrack track) {
 		String addTrackQuery = "INSERT INTO track (url, title) VALUES (?, ?) ON DUPLICATE KEY UPDATE title = title";
 		String insertPlaylistTrackQuery = "INSERT INTO playlist_track (playlist, track, position) VALUES (?, ?, ?)";
-		String getNumTracksQuery = "SELECT COUNT(*) FROM playlist_track WHERE playlist = " + playlistId + " AND p.user_id = " + userId;
-		return addTrackToPlayList(userId, null, playlistId, track, addTrackQuery, insertPlaylistTrackQuery, getNumTracksQuery);
+		String getNumTracksQuery = "SELECT COUNT(*) FROM playlist_track pt JOIN playlist p ON p.id = pt.playlist WHERE pt.playlist = ? AND p.user_id = ?";
+		return addTrackToPlayList(userId, playlistId, track, addTrackQuery, insertPlaylistTrackQuery, getNumTracksQuery);
 	}
 
 	public boolean addTrackToPlaylistForUserByName(String userId, String name, BaseAudioTrack track) {
 		String addTrackQuery = "INSERT INTO track (url, title) VALUES (?, ?) ON DUPLICATE KEY UPDATE title = title";
 		String insertPlaylistTrackQuery = "INSERT INTO playlist_track (playlist, track, position) VALUES (?, ?, ?)";
-		String getNumTracksQuery = "SELECT COUNT(*) FROM playlist_track pt LEFT JOIN playlist p ON p.id = pt.playlist WHERE p.name = \"" + name + "\" AND p.user_id = " + userId;
+		String getNumTracksQuery = "SELECT COUNT(*) FROM playlist_track pt LEFT JOIN playlist p ON p.id = pt.playlist WHERE p.name = ? AND p.user_id = ?";
 		// TODO: Implement later
 		return false;
 	}
@@ -146,14 +193,14 @@ public class PlaylistDAO {
 	public boolean addTrackToPlaylistForGuildById(String guildId, int playlistId, BaseAudioTrack track) {
 		String addTrackQuery = "INSERT INTO track (url, title) VALUES (?, ?) ON DUPLICATE KEY UPDATE title = title";
 		String insertPlaylistTrackQuery = "INSERT INTO playlist_track (playlist, track, position) VALUES (?, ?, ?)";
-		String getNumTracksQuery = "SELECT COUNT(*) FROM playlist_track WHERE playlist = " + playlistId + " AND p.guild_id = " + guildId;
-		return addTrackToPlayList(guildId, null, playlistId, track, addTrackQuery, insertPlaylistTrackQuery, getNumTracksQuery);
+		String getNumTracksQuery = "SELECT COUNT(*) FROM playlist_track pt JOIN playlist p ON p.id = pt.playlist WHERE pt.playlist = ? AND p.guild = ?";
+		return addTrackToPlayList(guildId, playlistId, track, addTrackQuery, insertPlaylistTrackQuery, getNumTracksQuery);
 	}
 
 	public boolean addTrackToPlaylistForGuildByName(String guildId, String name, BaseAudioTrack track) {
-		String addTrackQuery = "INSERT INTO track (url, title) VALUES (?, ?) ON DUPLICATE KEY UPDATE title = title\"";
+		String addTrackQuery = "INSERT INTO track (url, title) VALUES (?, ?) ON DUPLICATE KEY UPDATE title = title";
 		String insertPlaylistTrackQuery = "INSERT INTO playlist_track (playlist, track, position) VALUES (?, ?, ?)";
-		String getNumTracksQuery = "SELECT COUNT(*) FROM playlist_track pt LEFT JOIN playlist p ON p.id = pt.playlist WHERE p.name = \"" + name + "\" AND p.user_id = " + guildId;
+		String getNumTracksQuery = "SELECT COUNT(*) FROM playlist_track pt LEFT JOIN playlist p ON p.id = pt.playlist WHERE p.name = ? AND p.guild = ?";
 		// TODO: Implement later
 		return false;
 	}
@@ -194,178 +241,202 @@ public class PlaylistDAO {
 	}
 
 	private List<Playlist> getPlaylistsFromQuery(String ownerId, String query) {
-		Map<Integer, Playlist> playlists = null;
-		PreparedStatement statement = null;
-		ResultSet set = null;
-		Connection conn = null;
+		Map<Integer, Playlist> playlists = new HashMap<>();
 
-		try {
-			conn = write.getConnection();
-			statement = conn.prepareStatement(query);
+		try (Connection conn = write.getConnection();
+			 PreparedStatement statement = conn.prepareStatement(query)) {
 			statement.setString(1, ownerId);
-			set = statement.executeQuery();
-			playlists = new HashMap<>();
-			while (set.next()) {
-				int playlistId = set.getInt("id");
-				int trackPosition = set.getInt("position");
-				String playlistName = set.getString("name");
-				String trackUrl = set.getString("url");
-				String trackTitle = set.getString("title");
+			try (ResultSet set = statement.executeQuery()) {
+				while (set.next()) {
+					int playlistId = set.getInt("id");
+					int trackPosition = set.getInt("position");
+					String playlistName = set.getString("name");
+					String trackUrl = set.getString("url");
+					String trackTitle = set.getString("title");
 
-				Playlist playlist = playlists.get(playlistId);
-				if (playlist == null) {
-					// Since each row is an audio track add it to the first of the list
-					List<AudioTrack> tracks = new ArrayList<>();
-					tracks.add(new AudioTrack(trackUrl, trackTitle, trackPosition));
-					// Create new Playlist to add to the map of received playlists
-					Playlist newPlaylist = new Playlist(playlistId, ownerId, playlistName, tracks);
-					playlists.put(playlistId, newPlaylist);
-				}
-				else {
-					playlist.addTrack(new AudioTrack(trackUrl, trackTitle, trackPosition));
+					Playlist playlist = playlists.get(playlistId);
+					if (playlist == null) {
+						List<AudioTrack> tracks = new ArrayList<>();
+						if (trackUrl != null) {
+							tracks.add(new AudioTrack(trackUrl, trackTitle != null ? trackTitle : "", trackPosition));
+						}
+						Playlist newPlaylist = new Playlist(playlistId, ownerId, playlistName, tracks);
+						playlists.put(playlistId, newPlaylist);
+					} else if (trackUrl != null) {
+						playlist.addTrack(new AudioTrack(trackUrl, trackTitle != null ? trackTitle : "", trackPosition));
+					}
 				}
 			}
 		} catch (SQLException e) {
-			e.printStackTrace();
-			return null;
-		} finally {
-			DbHelpers.INSTANCE.close(statement, set, conn);
+			LOGGER.log(Level.WARNING, "Failed to get playlists", e);
+			return new ArrayList<>();
 		}
 
 		return new ArrayList<>(playlists.values());
 	}
 
 	private Playlist getPlaylistFromQueryWithName(String ownerId, String query, String name) throws SQLException {
-		PreparedStatement statement = null;
-		ResultSet set = null;
-		Connection conn = null;
-
+		boolean found = false;
 		int playlistId = 0;
 		String playlistName = null;
 		List<AudioTrack> tracks = new ArrayList<>();
 
-		try {
-			conn = write.getConnection();
-			statement = conn.prepareStatement(query);
+		try (Connection conn = write.getConnection();
+			 PreparedStatement statement = conn.prepareStatement(query)) {
 			statement.setString(1, ownerId);
 			statement.setString(2, name);
-			set = statement.executeQuery();
+			try (ResultSet set = statement.executeQuery()) {
+				while (set.next()) {
+					found = true;
+					playlistId = set.getInt("id");
+					int trackPosition = set.getInt("position");
+					playlistName = set.getString("name");
+					String trackUrl = set.getString("url");
+					String trackTitle = set.getString("title");
 
-			while (set.next()) {
-				playlistId = set.getInt("id");
-				int trackPosition = set.getInt("position");
-				playlistName = set.getString("name");
-				String trackUrl = set.getString("url");
-				String trackTitle = set.getString("title");
-
-
-				tracks.add(new AudioTrack(trackUrl, trackTitle, trackPosition));
+					if (trackUrl != null) {
+						tracks.add(new AudioTrack(trackUrl, trackTitle != null ? trackTitle : "", trackPosition));
+					}
+				}
 			}
-
-
-		} finally {
-			DbHelpers.INSTANCE.close(statement, set, conn);
 		}
 
-		// Signifies a not found playlist
-		if (tracks.isEmpty())
+		if (!found) {
 			return null;
+		}
 
 		return new Playlist(playlistId, ownerId, playlistName, tracks);
 	}
 
-	private boolean addPlaylist(String ownerId, String name, List<BaseAudioTrack> tracks, String playlistQuery, String trackQuery, String playlistTrackQuery) {
-		PreparedStatement statement = null;
-		ResultSet set = null;
-		Connection conn = null;
+	private int upsertTrackAndGetId(Connection conn, String trackQuery, BaseAudioTrack track) throws SQLException {
+		String uri = track.getTrack().getInfo().getUri();
+		if (uri == null || uri.isBlank()) {
+			throw new SQLException("Track URI must not be null or blank");
+		}
+		String title = track.getTrack().getInfo().getTitle();
+		title = title != null ? title : "";
 
-		try {
-			conn = write.getConnection();
-			statement = conn.prepareStatement(playlistQuery, Statement.RETURN_GENERATED_KEYS);
-			statement.setString(1, ownerId);
-			statement.setString(2, name);
-			statement.execute();
-			// Get the generated ID for the playlist since we need it for the join table
-			set = statement.getGeneratedKeys();
-			if (!set.next()) {
-				LOGGER.log(Level.WARNING, "Failed to add playlist, result set had no next");
-				return false;
-			}
-			int playlistId = set.getInt(1);
-
-			for (int i = 0; i < tracks.size(); i++) {
-				BaseAudioTrack t = tracks.get(i);
-				statement = conn.prepareStatement(trackQuery, Statement.RETURN_GENERATED_KEYS);
-				statement.setString(1, t.getTrack().getInfo().getUri());
-				statement.setString(2, t.getTrack().getInfo().getTitle());
-				statement.execute();
-				set = statement.getGeneratedKeys();
-				set.next();
-				int trackId;
-				// We need to check the value returned. If the track is present no generated key returned
-				// then we can just look up the id
-				try {
-					trackId = set.getInt(1);
-				} catch (SQLException e) {
-					// if we hit an error writing the track then we can get the id another way
-					statement = conn.prepareStatement("SELECT * FROM track t WHERE t.url = \"" + t.getTrack().getInfo().getUri() + "\"");
-					statement.execute();
-					set = statement.getResultSet();
-					set.next();
-					trackId = set.getInt(1);
+		try (PreparedStatement stmt = conn.prepareStatement(trackQuery, Statement.RETURN_GENERATED_KEYS)) {
+			stmt.setString(1, uri);
+			stmt.setString(2, title);
+			stmt.execute();
+			try (ResultSet keys = stmt.getGeneratedKeys()) {
+				if (keys != null && keys.next()) {
+					int id = keys.getInt(1);
+					if (id > 0) {
+						return id;
+					}
 				}
-
-				// Write the track -> playlist joins
-				statement = conn.prepareStatement(playlistTrackQuery);
-				statement.setInt(1, trackId);
-				statement.setInt(2, playlistId);
-				statement.setInt(3, i);
-				statement.execute();
 			}
-			return true;
-		} catch (SQLException e) {
-			e.printStackTrace();
-			return false;
-		} finally {
-			DbHelpers.INSTANCE.close(statement, set, conn);
+		}
+
+		try (PreparedStatement selectStmt = conn.prepareStatement("SELECT id FROM track WHERE url = ?")) {
+			selectStmt.setString(1, uri);
+			try (ResultSet rs = selectStmt.executeQuery()) {
+				if (rs.next()) {
+					return rs.getInt("id");
+				}
+			}
+		}
+
+		throw new SQLException("Failed to retrieve track id after upsert");
+	}
+
+	private void rollbackQuietly(Connection conn) {
+		if (conn != null) {
+			try {
+				conn.rollback();
+			} catch (SQLException ex) {
+				LOGGER.log(Level.WARNING, "Failed to rollback transaction", ex);
+			}
 		}
 	}
 
-	private boolean addTrackToPlayList(String ownerId, String playlistName, int playlistId, BaseAudioTrack track,
-									   String addTrackQuery, String insertPlaylistQuery, String numTracksQuery) {
-		PreparedStatement statement = null;
-		ResultSet set = null;
+	private boolean addPlaylist(String ownerId, String name, List<BaseAudioTrack> tracks, String playlistQuery, String trackQuery, String playlistTrackQuery) {
 		Connection conn = null;
+		boolean prevAutoCommit = true;
 
 		try {
 			conn = write.getConnection();
-			statement = conn.prepareStatement(addTrackQuery, Statement.RETURN_GENERATED_KEYS);
-			statement.setString(1, track.getTrack().getInfo().getUri());
-			statement.setString(2, track.getTrack().getInfo().getTitle());
-			statement.execute();
-			set = statement.getGeneratedKeys();
-			set.next();
-			int trackId = set.getInt(1);
+			prevAutoCommit = conn.getAutoCommit();
+			conn.setAutoCommit(false);
 
-			statement = conn.prepareStatement(numTracksQuery);
-			statement.execute();
-			set = statement.getResultSet();
-			set.next();
-			int trackPosition = set.getInt(1);
+			int playlistId;
+			try (PreparedStatement statement = conn.prepareStatement(playlistQuery, Statement.RETURN_GENERATED_KEYS)) {
+				statement.setString(1, ownerId);
+				statement.setString(2, name);
+				statement.execute();
+				try (ResultSet set = statement.getGeneratedKeys()) {
+					if (!set.next()) {
+						LOGGER.log(Level.WARNING, "Failed to add playlist, result set had no next");
+						rollbackQuietly(conn);
+						return false;
+					}
+					playlistId = set.getInt(1);
+				}
+			}
 
-			statement = conn.prepareStatement(insertPlaylistQuery);
-			statement.setInt(1, trackId);
-			statement.setInt(2, playlistId);
-			statement.setInt(3, trackPosition + 1);
-			statement.execute();
+			for (int i = 0; i < tracks.size(); i++) {
+				BaseAudioTrack t = tracks.get(i);
+				int trackId = upsertTrackAndGetId(conn, trackQuery, t);
 
+				try (PreparedStatement statement = conn.prepareStatement(playlistTrackQuery)) {
+					statement.setInt(1, trackId);
+					statement.setInt(2, playlistId);
+					statement.setInt(3, i);
+					statement.execute();
+				}
+			}
+
+			conn.commit();
 			return true;
-		}
-		catch (SQLException e) {
-			e.printStackTrace();
+		} catch (SQLException | RuntimeException e) {
+			rollbackQuietly(conn);
+			LOGGER.log(Level.WARNING, "Failed to add playlist", e);
 			return false;
 		} finally {
-			DbHelpers.INSTANCE.close(statement, set, conn);
+			if (conn != null) {
+				try {
+					conn.setAutoCommit(prevAutoCommit);
+				} catch (SQLException e) {
+					LOGGER.log(Level.WARNING, "Failed to restore autoCommit", e);
+				}
+				try {
+					conn.close();
+				} catch (SQLException e) {
+					LOGGER.log(Level.WARNING, "Failed to close connection", e);
+				}
+			}
+		}
+	}
+
+	private boolean addTrackToPlayList(String ownerId, int playlistId, BaseAudioTrack track,
+									   String addTrackQuery, String insertPlaylistQuery, String numTracksQuery) {
+		try (Connection conn = write.getConnection()) {
+			int trackId = upsertTrackAndGetId(conn, addTrackQuery, track);
+
+			int trackPosition = 0;
+			try (PreparedStatement statement = conn.prepareStatement(numTracksQuery)) {
+				statement.setInt(1, playlistId);
+				statement.setString(2, ownerId);
+				try (ResultSet set = statement.executeQuery()) {
+					if (set.next()) {
+						trackPosition = set.getInt(1);
+					}
+				}
+			}
+
+			try (PreparedStatement statement = conn.prepareStatement(insertPlaylistQuery)) {
+				statement.setInt(1, playlistId);
+				statement.setInt(2, trackId);
+				statement.setInt(3, trackPosition + 1);
+				statement.execute();
+			}
+
+			return true;
+		} catch (SQLException e) {
+			LOGGER.log(Level.WARNING, "Failed to add track to playlist", e);
+			return false;
 		}
 	}
 

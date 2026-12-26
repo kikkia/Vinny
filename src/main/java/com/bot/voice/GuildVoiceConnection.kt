@@ -216,10 +216,10 @@ class GuildVoiceConnection(val guild: Guild) {
         if (queuedTrack != null) {
             checkOauth(queuedTrack.track.info.uri!!)
             stopRadio()
-            if (trackProvider.getNowPlaying() == null) {
+            trackProvider.addTrack(queuedTrack)
+            if (trackProvider.getNowPlaying() == queuedTrack) {
                 playTrack(queuedTrack)
             }
-            trackProvider.addTrack(queuedTrack)
         } else {
             stopRadio()
         }
@@ -234,6 +234,10 @@ class GuildVoiceConnection(val guild: Guild) {
 
 
     fun queuePlaylist(tracks: List<String>, controlEvent: CommandControlEvent, loadingMessage: Message) {
+        if (tracks.isEmpty()) {
+            controlEvent.replyWarning("That playlist has no tracks.")
+            return
+        }
         joinChannel(controlEvent)
         stopRadio()
         val link = getLink()

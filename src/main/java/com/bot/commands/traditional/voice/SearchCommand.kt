@@ -11,22 +11,13 @@ import com.jagrosh.jdautilities.menu.OrderedMenu
 import datadog.trace.api.Trace
 import java.util.concurrent.TimeUnit
 
-class SearchCommand(bot: Bot, eventWaiter: EventWaiter?) : VoiceCommand() {
-    private val bot: Bot
-    private val builder: OrderedMenu.Builder
+class SearchCommand(private val bot: Bot, private val eventWaiter: EventWaiter?) : VoiceCommand() {
     private val voiceConfig = VinnyConfig.instance().voiceConfig
 
     init {
         name = "search"
         arguments = "<Search terms>"
         help = "Searches for the track and replies with a list of tracks to play."
-        builder = OrderedMenu.Builder()
-            .useNumbers()
-            .allowTextInput(false)
-            .useCancelButton(true)
-            .setEventWaiter(eventWaiter)
-            .setTimeout(30, TimeUnit.SECONDS)
-        this.bot = bot
     }
 
     @Trace(operationName = "executeCommand", resourceName = "SearchYT")
@@ -49,6 +40,12 @@ class SearchCommand(bot: Bot, eventWaiter: EventWaiter?) : VoiceCommand() {
         }
         val search = searchPrefix.plus(commandEvent.args)
         val message = commandEvent.channel.sendMessage("Searching for `[" + commandEvent.args + "]`").complete()
+        val builder = OrderedMenu.Builder()
+            .useNumbers()
+            .allowTextInput(false)
+            .useCancelButton(true)
+            .setEventWaiter(eventWaiter)
+            .setTimeout(30, TimeUnit.SECONDS)
         guildVoiceConnection.searchForTrack(search, controlEvent, message, builder)
     }
 }
