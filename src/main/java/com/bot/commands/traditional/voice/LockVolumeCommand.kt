@@ -15,8 +15,8 @@ class LockVolumeCommand : ModerationCommand() {
 
     @Trace(operationName = "executeCommand", resourceName = "LockVolume")
     override fun executeCommand(commandEvent: CommandEvent) {
-        val voiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild)
-        if (!voiceConnection.isConnected()) {
+        val voiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild.idLong)
+        if (voiceConnection == null || !voiceConnection.isConnected()) {
             commandEvent.reply(commandEvent.client.warning + " I am not currently playing audio.")
             return
         }

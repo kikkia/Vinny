@@ -14,8 +14,8 @@ class PauseCommand : VoiceCommand() {
 
     @Trace(operationName = "executeCommand", resourceName = "pause")
     override fun executeCommand(commandEvent: CommandEvent) {
-        val guildVoiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild)
-        if (!guildVoiceConnection.isConnected()) {
+        val guildVoiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild.idLong)
+        if (guildVoiceConnection == null || !guildVoiceConnection.isConnected()) {
             commandEvent.replyWarning(" I am not currently connected to voice.")
             return
         }

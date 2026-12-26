@@ -13,13 +13,13 @@ class VolumeCommand : VoiceCommand() {
 
     @Trace(operationName = "executeCommand", resourceName = "Volume")
     override fun executeCommand(commandEvent: CommandEvent) {
-        val voiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild)
+        val voiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild.idLong)
+        if (voiceConnection == null || !voiceConnection.isConnected()) {
+            commandEvent.replyWarning("I am not connected to a voice channel.")
+            return
+        }
         val newVolume: Int
         try {
-            if (!voiceConnection.isConnected()) {
-                commandEvent.replyWarning("I am not connected to a voice channel.")
-                return
-            }
             newVolume = commandEvent.args.split(" ".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()[0].toInt()
             voiceConnection.setVolume(newVolume)
             commandEvent.reactSuccess()

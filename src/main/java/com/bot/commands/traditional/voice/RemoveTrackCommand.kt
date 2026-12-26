@@ -15,13 +15,18 @@ class RemoveTrackCommand : VoiceCommand() {
 
     @Trace(operationName = "executeCommand", resourceName = "RemoveTrack")
     override fun executeCommand(commandEvent: CommandEvent) {
-        val voiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild)
         if (commandEvent.args.isEmpty()) {
             commandEvent.replyWarning("You need to tell me what track to remove")
             return
         }
+        val voiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild.idLong)
+        if (voiceConnection == null || !voiceConnection.isConnected()) {
+            commandEvent.replyWarning("I am not connected to a voice channel.")
+            return
+        }
         if (voiceConnection.getQueuedTracks().isEmpty()) {
             commandEvent.replyWarning("What? Boi the queue is empty! I can't remove anything.")
+            return
         }
         val removed = if (commandEvent.args.toIntOrNull() != null) {
             voiceConnection.removeTrackAtIndex(commandEvent.args.toInt())

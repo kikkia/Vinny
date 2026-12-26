@@ -13,8 +13,8 @@ class SkipCommand : VoiceCommand() {
 
     @Trace(operationName = "executeCommand", resourceName = "SkipTrack")
     override fun executeCommand(commandEvent: CommandEvent) {
-        val voiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild)
-        if (!voiceConnection.isConnected()) {
+        val voiceConnection = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild.idLong)
+        if (voiceConnection == null || !voiceConnection.isConnected()) {
             commandEvent.reply(commandEvent.client.warning + " I am not connected to a voice channel.")
             return
         }

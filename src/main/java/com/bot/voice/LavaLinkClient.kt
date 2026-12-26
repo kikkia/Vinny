@@ -116,6 +116,10 @@ class LavaLinkClient private constructor() {
         return client.getOrCreateLink(guildId, region)
     }
 
+    fun getLinkIfCached(guildId: Long): Link? {
+        return client.getLinkIfCached(guildId)
+    }
+
     private fun regionGroupFromString(name: String?): IRegionFilter {
         if ((name?.lowercase() ?: "") == "eu") {
             return RegionGroup.EUROPE

@@ -28,16 +28,16 @@ class SaveGuildPlaylistCommand(bot: Bot) : VoiceCommand() {
             commandEvent.reply("You need to specify a name for the playlist.")
             return
         }
-        val conn = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild)
+        val conn = guildVoiceProvider.getGuildVoiceConnection(commandEvent.guild.idLong)
+        val nowPlaying = conn?.nowPlaying()
 
-        val tracks = conn.getQueuedTracks()
-        val nowPlaying = conn.nowPlaying()
-        val trackList: MutableList<BaseAudioTrack> = LinkedList()
-
-        if (nowPlaying == null) {
+        if (conn == null || nowPlaying == null) {
             commandEvent.replyWarning("I am not playing any tracks.")
             return
         }
+
+        val tracks = conn.getQueuedTracks()
+        val trackList: MutableList<BaseAudioTrack> = LinkedList()
 
         trackList.add(nowPlaying)
         trackList.addAll(tracks)

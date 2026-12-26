@@ -374,8 +374,7 @@ class GuildVoiceConnection(val guild: Guild) {
     // TODO: Move this func call path to provider remove func.
     fun cleanupPlayer() {
         try {
-            val link = getLink()
-            link.destroy().block()
+            lavalink.getLinkIfCached(guild.idLong)?.destroy()?.block()
         } catch (e: Exception) {
             // Likely session not found on LL, so skip and continue cleanup
         }
@@ -389,7 +388,8 @@ class GuildVoiceConnection(val guild: Guild) {
     }
 
     fun isConnected(): Boolean {
-        return getLink().state == LinkState.CONNECTED && guild.selfMember.voiceState != null
+        val link = lavalink.getLinkIfCached(guild.idLong)
+        return link?.state == LinkState.CONNECTED && guild.selfMember.voiceState?.inAudioChannel() == true
     }
 
     fun clearQueue() {
@@ -580,12 +580,13 @@ class GuildVoiceConnection(val guild: Guild) {
     }
 
     fun removeTrackByURLOrSearch(url: String): BaseAudioTrack? {
-        val tracks = trackProvider.getQueued()
-        val toRemove = tracks.toMutableList().firstOrNull { it.track.info.title == url || it.track.info.uri == url }
-        if (toRemove != null) {
-            tracks.toMutableList().removeIf { it.track.info.title == url || it.track.info.uri == url }
-            trackProvider.setTracks(tracks)
+        val newTracks = trackProvider.getQueued().toMutableList()
+        val index = newTracks.indexOfFirst { it.track.info.title == url || it.track.info.uri == url }
+        if (index < 0) {
+            return null
         }
+        val toRemove = newTracks.removeAt(index)
+        trackProvider.setTracks(newTracks)
         return toRemove
     }
 
