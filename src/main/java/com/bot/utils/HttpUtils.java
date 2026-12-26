@@ -10,11 +10,14 @@ import net.dv8tion.jda.api.entities.channel.middleman.GuildChannel;
 import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel;
 import org.apache.commons.io.IOUtils;
 import org.apache.http.HttpResponse;
+import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
+import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
+import org.apache.http.util.EntityUtils;
 import org.jetbrains.annotations.NotNull;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -94,16 +97,18 @@ public class HttpUtils {
 
         try (CloseableHttpClient client = HttpClients.createDefault()) {
             HttpPost post = new HttpPost(webhook.getUrl());
-            post.addHeader("Content-type", "application/json");
-            post.setEntity(new StringEntity(toSend.toString()));
+            post.addHeader("Content-type", "application/json; charset=UTF-8");
+            post.setEntity(new StringEntity(toSend.toString(), ContentType.APPLICATION_JSON));
 
-            HttpResponse response = client.execute(post);
-
-            if (response.getStatusLine().getStatusCode() >= 400) {
-                try (MDC.MDCCloseable closeable = MDC.putCloseable("error_message",
-                        IOUtils.toString(response.getEntity().getContent()))) {
-                    logger.warning("Posting to discord webhook failed with code " +
-                            response.getStatusLine().getStatusCode());
+            try (CloseableHttpResponse response = client.execute(post)) {
+                int statusCode = response.getStatusLine().getStatusCode();
+                String body = response.getEntity() != null
+                        ? EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8)
+                        : "";
+                if (statusCode >= 400) {
+                    try (MDC.MDCCloseable closeable = MDC.putCloseable("error_message", body)) {
+                        logger.warning("Posting to discord webhook failed with code " + statusCode);
+                    }
                 }
             }
         } catch (IOException e) {
@@ -112,26 +117,67 @@ public class HttpUtils {
         }
     }
 
+    public static String sanitizeWebhookUsername(String rawName) {
+        if (rawName == null) {
+            return "Vinny";
+        }
+        String sanitized = rawName
+                .replaceAll("(?i)discord", "")
+                .replaceAll("(?i)clyde", "")
+                .replaceAll("(?i)everyone", "")
+                .replaceAll("(?i)here", "")
+                .replace("```", "")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (sanitized.length() < 2) {
+            return "Vinny";
+        }
+        if (sanitized.length() > 80) {
+            sanitized = sanitized.substring(0, 80).trim();
+            if (sanitized.length() < 2) {
+                return "Vinny";
+            }
+        }
+        return sanitized;
+    }
+
+    public static String sanitizeWebhookContent(String rawPhrase) {
+        if (rawPhrase == null) {
+            return "...";
+        }
+        String message = rawPhrase.replace("@", "(at)").trim();
+        if (message.isEmpty()) {
+            return "...";
+        }
+        if (message.length() > 2000) {
+            return message.substring(0, 1997) + "...";
+        }
+        return message;
+    }
+
+    @NotNull
+    public static JSONObject buildCommentWebhookPayload(String phrase, String username, String avatarUrl) {
+        JSONObject toSend = new JSONObject();
+        toSend.put("username", sanitizeWebhookUsername(username));
+        if (avatarUrl != null) {
+            toSend.put("avatar_url", avatarUrl);
+        }
+        toSend.put("content", sanitizeWebhookContent(phrase));
+        return toSend;
+    }
+
     @NotNull
     private static JSONObject getMessage(MarkovModel model, Member member, MessageChannel channel) {
-        String message = model.getPhrase();
-        JSONObject toSend = new JSONObject();
-
-        message = message.replaceAll("@", "(at)");
-
+        String phrase = model.getPhrase();
         if (member != null) {
-            toSend.put("username", member.getEffectiveName());
-            toSend.put("avatar_url", member.getUser().getAvatarUrl());
+            return buildCommentWebhookPayload(phrase, member.getEffectiveName(), member.getUser().getAvatarUrl());
         } else {
-            toSend.put("username", channel.getName());
             String iconUrl = channel.getJDA().getSelfUser().getAvatarUrl();
             if (channel instanceof GuildChannel) {
-               iconUrl = ((GuildChannel) channel).getGuild().getIconUrl();
+                iconUrl = ((GuildChannel) channel).getGuild().getIconUrl();
             }
-            toSend.put("avatar_url", iconUrl);
+            return buildCommentWebhookPayload(phrase, channel.getName(), iconUrl);
         }
-        toSend.put("content", message);
-        return toSend;
     }
 
     public static String getYoutubeIdForChannelUrl(String input) throws IOException, NoSuchResourceException, InvalidInputException {

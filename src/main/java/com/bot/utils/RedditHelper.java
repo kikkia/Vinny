@@ -5,10 +5,13 @@ import com.bot.caching.SubredditCache;
 import com.bot.exceptions.RedditRateLimitException;
 import com.bot.exceptions.newstyle.NSFWNotAllowedException;
 import com.jagrosh.jdautilities.command.CommandEvent;
+import com.squareup.moshi.JsonDataException;
+import net.dean.jraw.ApiException;
 import net.dean.jraw.Endpoint;
 import net.dean.jraw.NoSuchSubredditException;
 import net.dean.jraw.RedditClient;
 import net.dean.jraw.http.HttpResponse;
+import net.dean.jraw.http.NetworkException;
 import net.dean.jraw.models.Listing;
 import net.dean.jraw.models.Submission;
 import net.dean.jraw.models.SubredditSort;
@@ -18,18 +21,43 @@ import net.dean.jraw.references.SubredditReference;
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
 import net.dv8tion.jda.api.entities.emoji.Emoji;
+import okhttp3.MediaType;
+import okhttp3.Protocol;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 public class RedditHelper {
 
     private static final Random random = new Random(System.currentTimeMillis());
     private static final Semaphore limiter = new Semaphore(3, true);
+    private static final long NSFW_CACHE_TTL_MS = TimeUnit.MINUTES.toMillis(30);
+    private static final int NSFW_CACHE_MAX_SIZE = 2000;
+    private static final ConcurrentHashMap<String, NsfwCacheEntry> nsfwCache = new ConcurrentHashMap<>();
+
+    private record NsfwCacheEntry(boolean nsfw, long expiresAtMs) {}
+
+    public static String buildCacheKey(SubredditSort sortType, TimePeriod timePeriod, String subredditName) {
+        String periodPart = timePeriod != null ? timePeriod.name() : "NONE";
+        return sortType.name() + ":" + periodPart + ":" + subredditName.toLowerCase(Locale.ROOT);
+    }
+
+    public static void clearNsfwCache() {
+        nsfwCache.clear();
+    }
 
     public static void getRandomSubmissionAndSend(RedditConnection redditConnection,
                                                   CommandEvent commandEvent,
@@ -62,8 +90,8 @@ public class RedditHelper {
         }
 
         SubredditCache cache = SubredditCache.getInstance();
-        List<Listing<Submission>> submissions = cache.get(sortType + subredditName);
-        String cacheKey = sortType + subredditName;
+        String cacheKey = buildCacheKey(sortType, timePeriod, subredditName);
+        List<Listing<Submission>> submissions = cache.get(cacheKey);
         if (submissions == null) {
             boolean acquired = false;
             try {
@@ -78,7 +106,7 @@ public class RedditHelper {
                                 .sorting(sortType)
                                 .build();
 
-                        submissions = paginator.accumulate(1);
+                        submissions = executeWithAuthRetry(client, () -> paginator.accumulate(1));
                         cache.put(cacheKey, submissions);
                     }
                 } else {
@@ -94,10 +122,14 @@ public class RedditHelper {
             }
         }
 
+        if (submissions == null || submissions.isEmpty()) {
+            throw new NoSuchSubredditException(subredditName, null);
+        }
         Listing<Submission> page = submissions.get(0); // Get the only page
-        Submission submission =  getRandomSubmission(page, false, isNsfwAllowed);// Get random child post from the page
-
-        assert submission != null;
+        Submission submission = getRandomSubmission(page, false, isNsfwAllowed);// Get random child post from the page
+        if (submission == null) {
+            throw new NoSuchSubredditException(subredditName, null);
+        }
         return submission.getUrl().contains("redgifs") ? "https://vinny-fxreddit.kikkia.workers.dev/" + submission.getId() :
                 "https://rxddit.com/" + submission.getId();
     }
@@ -126,7 +158,7 @@ public class RedditHelper {
         }
 
         SubredditCache cache = SubredditCache.getInstance();
-        String cacheKey = sortType + subredditName;
+        String cacheKey = buildCacheKey(sortType, timePeriod, subredditName);
         List<Listing<Submission>> submissions = cache.get(cacheKey);
         if (submissions == null) {
             boolean acquired = false;
@@ -142,7 +174,7 @@ public class RedditHelper {
                                 .sorting(sortType)
                                 .build();
 
-                        submissions = paginator.accumulate(1);
+                        submissions = executeWithAuthRetry(redditConnection.client, () -> paginator.accumulate(1));
                         cache.put(cacheKey, submissions);
                     }
                 } else {
@@ -158,12 +190,17 @@ public class RedditHelper {
             }
         }
 
+        if (submissions == null || submissions.isEmpty()) {
+            throw new NoSuchSubredditException(subredditName, null);
+        }
         Listing<Submission> page = submissions.get(0); // Get the only page
-        Submission submission =  getRandomSubmission(page, false, isChannelNSFW);// Get random child post from the page
+        Submission submission = getRandomSubmission(page, false, isChannelNSFW);// Get random child post from the page
+        if (submission == null) {
+            throw new NoSuchSubredditException(subredditName, null);
+        }
 
         String buttonId = "refresh-reddit-" + subredditName + "-" + sortType.name() + "-" + timePeriod.name();
         Button refreshButton = Button.primary(buttonId, Emoji.fromUnicode("\uD83D\uDD04"));
-        assert submission != null;
         String url = submission.getUrl().contains("redgifs") ? "https://vinny-fxreddit.kikkia.workers.dev/" + submission.getId() :
                 "https://rxddit.com/" + submission.getId();
         commandEvent.getChannel().sendMessage(url).addComponents(ActionRow.of(refreshButton)).queue();
@@ -215,23 +252,120 @@ public class RedditHelper {
                 .build();
 
         SubredditCache cache = SubredditCache.getInstance();
-        List<Listing<Submission>> submissions = cache.get(sortType + subredditName);
+        String cacheKey = buildCacheKey(sortType, TimePeriod.ALL, subredditName);
+        List<Listing<Submission>> submissions = cache.get(cacheKey);
 
         if (submissions == null) {
-            submissions = paginator.accumulate(1);
-            cache.put(sortType + subredditName, submissions);
+            submissions = executeWithAuthRetry(redditConnection.client, () -> paginator.accumulate(1));
+            cache.put(cacheKey, submissions);
         }
 
+        if (submissions == null || submissions.isEmpty()) {
+            throw new NoSuchSubredditException(subredditName, null);
+        }
         Listing<Submission> page = submissions.get(0); // Get the only page
-        Submission submission =  getRandomSubmission(page, false);// Get random child post from the page
+        Submission submission = getRandomSubmission(page, false);// Get random child post from the page
+        if (submission == null) {
+            throw new NoSuchSubredditException(subredditName, null);
+        }
         return submission.getSelfText();
     }
 
-    private static boolean isSubredditNsfw(RedditClient client, String subredditName) {
-        HttpResponse response = client.request(
-                client.requestStub().endpoint(Endpoint.GET_SUBREDDIT_ABOUT, subredditName).build()
+    public static <T> T executeWithAuthRetry(RedditClient client, Supplier<T> action) {
+        return executeWithAuthRetry(
+                client,
+                action,
+                () -> RedditConnection.ensureFreshToken(client),
+                () -> RedditConnection.forceRenewIfCooldownElapsed(client)
         );
-        return parseSubredditNsfwFromAboutJson(subredditName, response.getBody());
+    }
+
+    public static <T> T executeWithAuthRetry(RedditClient client,
+                                             Supplier<T> action,
+                                             BooleanSupplier proactiveRenewer,
+                                             BooleanSupplier forcedRenewer) {
+        proactiveRenewer.getAsBoolean();
+        try {
+            return action.get();
+        } catch (JsonDataException e) {
+            if (!isUnauthorizedJsonError(e)) {
+                throw e;
+            }
+            if (forcedRenewer.getAsBoolean()) {
+                try {
+                    return action.get();
+                } catch (JsonDataException retryEx) {
+                    if (isUnauthorizedJsonError(retryEx)) {
+                        throw buildUnauthorizedApiException();
+                    }
+                    throw retryEx;
+                }
+            }
+            throw buildUnauthorizedApiException();
+        }
+    }
+
+    private static ApiException buildUnauthorizedApiException() {
+        Response raw = new Response.Builder()
+                .request(new Request.Builder().url("https://oauth.reddit.com/").build())
+                .protocol(Protocol.HTTP_1_1)
+                .code(403)
+                .message("Forbidden")
+                .body(ResponseBody.create("{\"reason\":\"UNAUTHORIZED\"}", MediaType.get("application/json")))
+                .build();
+        try {
+            HttpResponse httpResponse = new HttpResponse(raw);
+            httpResponse.getBody();
+            return new ApiException(
+                    "403",
+                    "Subreddit is private, quarantined, or unauthorized",
+                    Collections.emptyList(),
+                    new NetworkException(httpResponse)
+            );
+        } finally {
+            raw.close();
+        }
+    }
+
+    private static boolean isUnauthorizedJsonError(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            String msg = current.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(Locale.ROOT);
+                if (lower.contains("unauthorized") || msg.contains("Expected NUMBER")) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    public static boolean isSubredditNsfw(RedditClient client, String subredditName) {
+        return isSubredditNsfw(client, subredditName, System::currentTimeMillis);
+    }
+
+    public static boolean isSubredditNsfw(RedditClient client, String subredditName, LongSupplier clock) {
+        String key = subredditName.toLowerCase(Locale.ROOT);
+        long now = clock.getAsLong();
+        NsfwCacheEntry cached = nsfwCache.get(key);
+        if (cached != null && cached.expiresAtMs() > now) {
+            return cached.nsfw();
+        }
+
+        boolean nsfw = executeWithAuthRetry(client, () -> {
+            HttpResponse response = client.request(
+                    client.requestStub().endpoint(Endpoint.GET_SUBREDDIT_ABOUT, subredditName).build()
+            );
+            return parseSubredditNsfwFromAboutJson(subredditName, response.getBody());
+        });
+
+        if (nsfwCache.size() >= NSFW_CACHE_MAX_SIZE) {
+            nsfwCache.clear();
+        }
+        nsfwCache.put(key, new NsfwCacheEntry(nsfw, clock.getAsLong() + NSFW_CACHE_TTL_MS));
+        return nsfw;
     }
 
     public static boolean parseSubredditNsfwFromAboutJson(String subredditName, String body) {

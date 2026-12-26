@@ -21,8 +21,17 @@ import net.dv8tion.jda.api.entities.channel.ChannelType;
 import org.slf4j.MDC;
 
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public abstract class BaseCommand extends Command {
+    private static final AtomicInteger CLEANUP_THREAD_COUNTER = new AtomicInteger(1);
+    private static final ScheduledExecutorService SHARED_CLEANUP_SCHEDULER =
+            Executors.newScheduledThreadPool(2, runnable -> {
+                Thread thread = new Thread(runnable, "command-cleanup-" + CLEANUP_THREAD_COUNTER.getAndIncrement());
+                thread.setDaemon(true);
+                return thread;
+            });
+
     protected MetricsManager metricsManager;
     protected Logger logger;
     protected MembershipDAO membershipDAO;
@@ -31,6 +40,8 @@ public abstract class BaseCommand extends Command {
     protected ExecutorService commandExecutors;
     protected  ExecutorService scheduledCommandExecutor;
     protected ScheduledExecutorService commandCleanupScheduler;
+    protected long scheduledCommandTimeoutMs = 20_000L;
+    protected long scheduledCommandMaxQueueWaitMs = 20_000L;
     protected Translator.BotTranslator translator;
 
     public boolean canSchedule;
@@ -43,7 +54,7 @@ public abstract class BaseCommand extends Command {
         this.userDAO = UserDAO.getInstance();
         this.commandExecutors = CommandTaskExecutor.getTaskExecutor();
         this.scheduledCommandExecutor = CommandTaskExecutor.getScheduledCommandExecutor();
-        this.commandCleanupScheduler = Executors.newSingleThreadScheduledExecutor();
+        this.commandCleanupScheduler = SHARED_CLEANUP_SCHEDULER;
         translator = Translator.Companion.getInstance();
     }
 
@@ -89,28 +100,51 @@ public abstract class BaseCommand extends Command {
 
         // Add some details to the MDC on the thread before executing
         ExecutorService executorService = scheduled ? scheduledCommandExecutor : commandExecutors;
-        Future<?> future = executorService.submit(() -> {
-            // Add some details to the MDC on the thread before executing
-            try (MDC.MDCCloseable commandCloseable = MDC.putCloseable("command", this.name);
-                 MDC.MDCCloseable argsCloseable = MDC.putCloseable("args", commandEvent.getArgs())){
-                executeCommand(commandEvent);
-            } catch (Exception e) {
-                if (e instanceof UserExposableException) {
-                    commandEvent.replyWarning(e.getMessage());
-                    return;
+        final long submittedAtMs = System.currentTimeMillis();
+        try {
+            executorService.submit(() -> {
+                if (scheduled && scheduledCommandMaxQueueWaitMs > 0) {
+                    long waitedMs = System.currentTimeMillis() - submittedAtMs;
+                    if (waitedMs > scheduledCommandMaxQueueWaitMs) {
+                        logger.warning("Dropping stale scheduled command '" + this.name + "' after waiting " + waitedMs + "ms in queue");
+                        return;
+                    }
                 }
-                // New style
-                if (e instanceof UserVisibleException) {
-                    commandEvent.replyWarning(translator.translate(e.getMessage(), commandEvent.getGuild().getLocale().getLocale()));
-                    return;
+                ScheduledFuture<?> timeoutTask = null;
+                if (scheduled && commandCleanupScheduler != null && scheduledCommandTimeoutMs > 0) {
+                    Thread workerThread = Thread.currentThread();
+                    timeoutTask = commandCleanupScheduler.schedule(
+                            workerThread::interrupt,
+                            scheduledCommandTimeoutMs,
+                            TimeUnit.MILLISECONDS
+                    );
                 }
-                logger.severe("Exception Executing command", e);
-                commandEvent.replyError("Something went wrong executing that command. If this continues please contact the support server.");
-            }
-        });
-        // Kills runaway scheduled commands, I hate that I have to do this
-        if (scheduled) {
-            commandCleanupScheduler.schedule(() -> future.cancel(true), 20, TimeUnit.SECONDS);
+                // Add some details to the MDC on the thread before executing
+                try (MDC.MDCCloseable commandCloseable = MDC.putCloseable("command", this.name);
+                     MDC.MDCCloseable argsCloseable = MDC.putCloseable("args", commandEvent.getArgs())){
+                    executeCommand(commandEvent);
+                } catch (Exception e) {
+                    if (e instanceof UserExposableException) {
+                        commandEvent.replyWarning(e.getMessage());
+                        return;
+                    }
+                    // New style
+                    if (e instanceof UserVisibleException) {
+                        commandEvent.replyWarning(translator.translate(e.getMessage(), commandEvent.getGuild().getLocale().getLocale()));
+                        return;
+                    }
+                    logger.severe("Exception Executing command", e);
+                    commandEvent.replyError("Something went wrong executing that command. If this continues please contact the support server.");
+                } finally {
+                    if (timeoutTask != null) {
+                        timeoutTask.cancel(false);
+                    }
+                    // Clear any stray interrupt flag before returning the worker thread to the pool
+                    Thread.interrupted();
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            logger.warning("Dropped command '" + this.name + "' because executor queue is full", e);
         }
     }
 
