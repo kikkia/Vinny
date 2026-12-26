@@ -1,5 +1,6 @@
 package com.bot.voice
 
+import com.bot.db.models.OauthConfig
 import net.dv8tion.jda.api.entities.Guild
 import java.util.concurrent.ConcurrentHashMap
 
@@ -23,6 +24,20 @@ class GuildVoiceProvider {
 
     fun remove(id: Long) {
         guildVoiceConnections.remove(id)
+    }
+
+    fun updateOauthConfigForUser(config: OauthConfig, guildId: Long? = null) {
+        for (conn in guildVoiceConnections.values) {
+            if (conn.oauthConfig?.userId == config.userId) {
+                conn.updateOauthConfig(config)
+            }
+        }
+        if (guildId != null) {
+            val currentConn = guildVoiceConnections[guildId]
+            if (currentConn != null && currentConn.oauthConfig == null) {
+                currentConn.updateOauthConfig(config)
+            }
+        }
     }
 
     companion object {

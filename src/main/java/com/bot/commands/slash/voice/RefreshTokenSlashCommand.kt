@@ -19,7 +19,8 @@ class RefreshTokenSlashCommand: VoiceSlashCommand() {
             command.replyWarningTranslated("VOICE_TOKEN_NOT_YET_SETUP")
             return
         }
-        Oauth2Utils.refreshAccessToken(oauthConfig)
+        val refreshed = Oauth2Utils.refreshAccessToken(oauthConfig)
+        provider.updateOauthConfigForUser(refreshed, command.guild?.idLong)
         command.replySuccessTranslated("VOICE_TOKEN_REFRESHED")
     }
 }

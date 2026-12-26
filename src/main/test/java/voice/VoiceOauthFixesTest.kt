@@ -4,13 +4,17 @@ import com.bot.db.models.OauthConfig
 import com.bot.i18n.Translator
 import com.bot.tasks.OauthPollResponse
 import com.bot.utils.VinnyConfig
+import com.bot.voice.GuildVoiceConnection
+import com.bot.voice.GuildVoiceProvider
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import org.mockito.Mockito.*
 import java.io.InputStreamReader
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 
 class VoiceOauthFixesTest {
 
@@ -98,5 +102,47 @@ class VoiceOauthFixesTest {
         for (url in shouldNotMatch) {
             assertFalse("Expected regex NOT to match $url", regex.containsMatchIn(url))
         }
+    }
+
+    @Test
+    fun testUpdateOauthConfigForUserUpdatesMatchingAndEmptyGuildConnections() {
+        val provider = GuildVoiceProvider()
+        val field = GuildVoiceProvider::class.java.getDeclaredField("guildVoiceConnections")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val connections = field.get(provider) as ConcurrentHashMap<Long, GuildVoiceConnection>
+
+        val oldUser1 = OauthConfig("u1", "r1", "old-access", "Bearer", Instant.now().plusSeconds(3600), true)
+        val refreshedUser1 = OauthConfig("u1", "r1", "new-access", "Bearer", Instant.now().plusSeconds(3600), true)
+        val otherUser = OauthConfig("u2", "r2", "other-access", "Bearer", Instant.now().plusSeconds(3600), true)
+
+        val matchingGuild1 = mock(GuildVoiceConnection::class.java)
+        `when`(matchingGuild1.oauthConfig).thenReturn(oldUser1)
+
+        val matchingGuild2 = mock(GuildVoiceConnection::class.java)
+        `when`(matchingGuild2.oauthConfig).thenReturn(oldUser1)
+
+        val otherUserGuild = mock(GuildVoiceConnection::class.java)
+        `when`(otherUserGuild.oauthConfig).thenReturn(otherUser)
+
+        val emptyCurrentGuild = mock(GuildVoiceConnection::class.java)
+        `when`(emptyCurrentGuild.oauthConfig).thenReturn(null)
+
+        val emptyOtherGuild = mock(GuildVoiceConnection::class.java)
+        `when`(emptyOtherGuild.oauthConfig).thenReturn(null)
+
+        connections[1L] = matchingGuild1
+        connections[2L] = matchingGuild2
+        connections[3L] = otherUserGuild
+        connections[4L] = emptyCurrentGuild
+        connections[5L] = emptyOtherGuild
+
+        provider.updateOauthConfigForUser(refreshedUser1, 4L)
+
+        verify(matchingGuild1).updateOauthConfig(refreshedUser1)
+        verify(matchingGuild2).updateOauthConfig(refreshedUser1)
+        verify(emptyCurrentGuild).updateOauthConfig(refreshedUser1)
+        verify(otherUserGuild, never()).updateOauthConfig(refreshedUser1)
+        verify(emptyOtherGuild, never()).updateOauthConfig(refreshedUser1)
     }
 }

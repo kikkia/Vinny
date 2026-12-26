@@ -32,3 +32,6 @@ target/
 .vs/
 
 log4j2.xml
+
+# Temporary notes / audit docs
+tmp/
