@@ -69,10 +69,11 @@ import static net.dv8tion.jda.api.requests.GatewayIntent.*;
 
 public class ShardingManager {
 
-    private static ShardingManager instance;
+    private static volatile ShardingManager instance;
 
     private final Map<Integer, InternalShard> shards;
     private final ScheduledExecutorService executor;
+    private final Bot bot;
     public ShardManager shardManager;
 
     private final EventWaiter waiter;
@@ -83,9 +84,13 @@ public class ShardingManager {
         return instance;
     }
 
-    public static ShardingManager getInstance(int numShards, int startIndex, int endIndex) throws Exception {
-        if (instance == null)
-            instance = new ShardingManager(numShards, startIndex, endIndex);
+    public static synchronized ShardingManager getInstance(int numShards, int startIndex, int endIndex) throws Exception {
+        if (instance == null) {
+            ShardingManager created = new ShardingManager(numShards, startIndex, endIndex);
+            instance = created;
+            Runtime.getRuntime().addShutdownHook(new Thread(created.bot::shutdown, "bot-executor-shutdown"));
+            created.start();
+        }
         return instance;
     }
 
@@ -100,7 +105,7 @@ public class ShardingManager {
 
         shards = new ConcurrentHashMap<>();
         executor = Executors.newScheduledThreadPool(100);
-        Bot bot = new Bot();
+        this.bot = new Bot(this);
 
         CommandClientBuilder commandClientBuilder = new CommandClientBuilder();
         commandClientBuilder.setPrefix("~");
@@ -297,7 +302,7 @@ public class ShardingManager {
                 )
                 .addEventListeners(client,
                         waiter,
-                        bot,
+                        this.bot,
                         new ButtonInteractionListener(),
                         new SelectMenuInteractionHandler())
                 .setActivity(null)
@@ -306,7 +311,16 @@ public class ShardingManager {
                 .enableCache(CacheFlag.VOICE_STATE)
                 .setVoiceDispatchInterceptor(new CustomJDAVoiceUpdateListener(
                         new JDAVoiceUpdateListener(LavaLinkClient.Companion.getInstance().getClient())))
-                .build();
+                .build(false);
+    }
+
+    public void start() {
+        shardManager.login();
+    }
+
+    public void shutdown() {
+        bot.shutdown();
+        shardManager.shutdown();
     }
 
     public Map<Integer, InternalShard> getShards() {

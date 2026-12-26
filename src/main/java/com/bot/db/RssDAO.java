@@ -19,11 +19,22 @@ import java.util.List;
 public class RssDAO {
     private static final Logger LOGGER = new Logger(RssDAO.class.getName());
 
+    private static final String BASE_JOINED_SELECT =
+            "SELECT s.id AS channel_sub_id, s.text_channel_id, s.author, " +
+            "r.id AS rss_sub_id, r.subject AS rss_subject, r.provider AS rss_provider, " +
+            "r.nsfw AS rss_nsfw, r.display_name AS rss_display_name " +
+            "FROM `channel_rss_subscription` s " +
+            "INNER JOIN `rss_subscription` r ON s.rss_subscription_id = r.id ";
+
     private HikariDataSource write;
     private static RssDAO instance;
 
     private RssDAO() {
         initialize();
+    }
+
+    public RssDAO(HikariDataSource dataSource) {
+        this.write = dataSource;
     }
 
     public static RssDAO getInstance() {
@@ -122,32 +133,30 @@ public class RssDAO {
     }
 
     public List<RssChannelSubscription> getSubscriptionsForAuthor(String author) throws SQLException {
-        String GET_CHANNEL_SUBS_BY_AUTHOR_QUERY = "SELECT * FROM `channel_rss_subscription` WHERE author = ?";
+        String GET_CHANNEL_SUBS_BY_AUTHOR_QUERY = BASE_JOINED_SELECT + "WHERE s.author = ?";
         return getSubscriptions(author, GET_CHANNEL_SUBS_BY_AUTHOR_QUERY);
     }
 
     public List<RssChannelSubscription> getSubscriptionsForChannel(String channelId) throws SQLException {
-        String GET_CHANNEL_SUBS_BY_CHANNEL_QUERY = "SELECT * FROM `channel_rss_subscription` WHERE text_channel_id = ?";
+        String GET_CHANNEL_SUBS_BY_CHANNEL_QUERY = BASE_JOINED_SELECT + "WHERE s.text_channel_id = ?";
         return getSubscriptions(channelId, GET_CHANNEL_SUBS_BY_CHANNEL_QUERY);
     }
 
     public List<RssChannelSubscription> getSubscriptionsForGuild(String guildId) throws SQLException {
-        String GET_RSS_SUBS_FOR_GUILD_QUERY = "SELECT * FROM `channel_rss_subscription` s JOIN `text_channel` t ON s.text_channel_id = t.id WHERE t.guild = ?";
+        String GET_RSS_SUBS_FOR_GUILD_QUERY = BASE_JOINED_SELECT + "INNER JOIN `text_channel` t ON s.text_channel_id = t.id WHERE t.guild = ?";
         return getSubscriptions(guildId, GET_RSS_SUBS_FOR_GUILD_QUERY);
     }
 
     public RssChannelSubscription getChannelSubById(int id) throws SQLException {
-        String GET_CHANNEL_SUB_BY_ID_QUERY = "SELECT * FROM `channel_rss_subscription` WHERE id = ?";
-        try (Connection connection = write.getConnection()) {
-            try (PreparedStatement preparedStatement = connection.prepareStatement(GET_CHANNEL_SUB_BY_ID_QUERY)) {
-                preparedStatement.setInt(1, id);
-                try (ResultSet set = preparedStatement.executeQuery()) {
-                    if (set.next()) {
-                        RssSubscription subscription = getById(set.getInt("rss_subscription_id"));
-                        return RssChannelSubscriptionMapper.mapToRssSubscription(set, subscription);
-                    } else {
-                        return null;
-                    }
+        String GET_CHANNEL_SUB_BY_ID_QUERY = BASE_JOINED_SELECT + "WHERE s.id = ?";
+        try (Connection connection = write.getConnection();
+             PreparedStatement preparedStatement = connection.prepareStatement(GET_CHANNEL_SUB_BY_ID_QUERY)) {
+            preparedStatement.setInt(1, id);
+            try (ResultSet set = preparedStatement.executeQuery()) {
+                if (set.next()) {
+                    return RssChannelSubscriptionMapper.mapJoinedRow(set);
+                } else {
+                    return null;
                 }
             }
         }
@@ -155,14 +164,12 @@ public class RssDAO {
 
     private List<RssChannelSubscription> getSubscriptions(String id, String query) throws SQLException {
         List<RssChannelSubscription> subs = new ArrayList<>();
-        try (Connection connection = write.getConnection()) {
-            try (PreparedStatement statement = connection.prepareStatement(query)) {
-                statement.setString(1, id);
-                try (ResultSet set = statement.executeQuery()) {
-                    while (set.next()) {
-                        RssSubscription subscription = getById(set.getInt("rss_subscription_id"));
-                        subs.add(RssChannelSubscriptionMapper.mapToRssSubscription(set, subscription));
-                    }
+        try (Connection connection = write.getConnection();
+             PreparedStatement statement = connection.prepareStatement(query)) {
+            statement.setString(1, id);
+            try (ResultSet set = statement.executeQuery()) {
+                while (set.next()) {
+                    subs.add(RssChannelSubscriptionMapper.mapJoinedRow(set));
                 }
             }
         }

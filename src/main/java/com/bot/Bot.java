@@ -38,8 +38,11 @@ import org.jetbrains.annotations.NotNull;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 
 public class Bot extends ListenerAdapter {
@@ -55,11 +58,16 @@ public class Bot extends ListenerAdapter {
 	private final MetricsManager metricsManager;
 	private final ExecutorService executor;
 	private final GuildVoiceProvider guildVoiceProvider;
+	private final ShardingManager shardingManager;
 
 	public final static String SUPPORT_INVITE_LINK = "https://discord.gg/XMwyzxZ";
 
 
 	Bot() {
+		this((ShardingManager) null);
+	}
+
+	Bot(ShardingManager shardingManager) {
 		this.config = VinnyConfig.Companion.instance();
 
 		guildDAO = GuildDAO.getInstance();
@@ -68,19 +76,93 @@ public class Bot extends ListenerAdapter {
 		userDAO = UserDAO.getInstance();
 		bannedImageDAO = BannedImageDAO.getInstance();
 
-		LOGGER =  new Logger(Bot.class.getName());
+		LOGGER = new Logger(Bot.class.getName());
 		metricsManager = MetricsManager.Companion.getInstance();
-		executor = Executors.newCachedThreadPool();
+		executor = createBoundedExecutor(LOGGER);
 		guildVoiceProvider = GuildVoiceProvider.Companion.getInstance();
+		this.shardingManager = shardingManager;
+	}
+
+	Bot(VinnyConfig config,
+		GuildDAO guildDAO,
+		MembershipDAO membershipDAO,
+		ChannelDAO channelDAO,
+		BannedImageDAO bannedImageDAO,
+		UserDAO userDAO,
+		MetricsManager metricsManager,
+		ExecutorService executor,
+		GuildVoiceProvider guildVoiceProvider,
+		ShardingManager shardingManager) {
+		this.config = config;
+		this.guildDAO = guildDAO;
+		this.membershipDAO = membershipDAO;
+		this.channelDAO = channelDAO;
+		this.bannedImageDAO = bannedImageDAO;
+		this.userDAO = userDAO;
+		this.metricsManager = metricsManager;
+		this.executor = executor;
+		this.guildVoiceProvider = guildVoiceProvider;
+		this.shardingManager = shardingManager;
+		this.LOGGER = null;
+	}
+
+	private static ExecutorService createBoundedExecutor(Logger logger) {
+		AtomicInteger threadIndex = new AtomicInteger(1);
+		return new ThreadPoolExecutor(
+				16,
+				64,
+				60L,
+				TimeUnit.SECONDS,
+				new ArrayBlockingQueue<>(2048),
+				runnable -> {
+					Thread thread = new Thread(runnable, "bot-event-worker-" + threadIndex.getAndIncrement());
+					thread.setDaemon(true);
+					return thread;
+				},
+				(runnable, exec) -> {
+					if (logger != null) {
+						logger.warning("Dropping event task because bot event executor queue is full (active="
+								+ exec.getActiveCount() + ", queueSize=" + exec.getQueue().size() + ")");
+					}
+				}
+		);
+	}
+
+	private void logInfo(String message) {
+		if (LOGGER != null) {
+			LOGGER.info(message);
+		}
+	}
+
+	private void logWarning(String message) {
+		if (LOGGER != null) {
+			LOGGER.warning(message);
+		}
+	}
+
+	private void logWarning(String message, Exception e) {
+		if (LOGGER != null) {
+			LOGGER.warning(message, e);
+		}
+	}
+
+	private void logSevere(String message, Exception e) {
+		if (LOGGER != null) {
+			LOGGER.log(Level.SEVERE, message, e);
+		}
 	}
 
 	@Override
 	public void onReady(ReadyEvent event) {
-		ShardingManager shardingManager = ShardingManager.getInstance();
-		shardingManager.putShard(new InternalShard(event.getJDA()));
-		LOGGER.info("Shard: " + event.getJDA().getShardInfo().getShardId() + " ready");
+		ShardingManager manager = this.shardingManager != null ? this.shardingManager : ShardingManager.getInstance();
+		if (manager != null) {
+			manager.putShard(new InternalShard(event.getJDA()));
+		} else {
+			logWarning("ShardingManager was null during onReady");
+		}
+		logInfo("Shard: " + event.getJDA().getShardInfo().getShardId() + " ready");
 
-		if (config.getBotConfig().getDataLoader()) {
+		if (config != null && config.getBotConfig().getDataLoader()) {
 			DataLoader.LoadThread t = null;
 			try {
 				t = new DataLoader.LoadThread(event.getJDA(), System.currentTimeMillis());
@@ -104,10 +186,13 @@ public class Bot extends ListenerAdapter {
 	}
 
 	public void onGuildMessageReceived(MessageReceivedEvent event) {
+		if (event.getAuthor().isBot() || event.isWebhookMessage()) {
+			return;
+		}
 		executor.execute(() -> {
 			InternalGuild guild = guildDAO.getGuildById(event.getGuild().getId());
 			if (guild == null) {
-				LOGGER.warning("Guild not present when message received");
+				logWarning("Guild not present when message received");
 				guildDAO.addFreshGuild(event.getGuild());
 				guild = guildDAO.getGuildById(event.getGuild().getId(), false);
 			}
@@ -115,14 +200,19 @@ public class Bot extends ListenerAdapter {
 
 			if (aliasEvent != null) {
 				// Alias matched, send it!
-				CommandClientImpl client = ShardingManager.getInstance().getCommandClientImpl();
-				// Null check cause we need to get the impl class here
-				if (client != null) {
-					// Execute the forged alias command
-					client.onEvent(aliasEvent);
-				}
-				else {
-					LOGGER.warning("Command client was null???");
+				ShardingManager manager = this.shardingManager != null ? this.shardingManager : ShardingManager.getInstance();
+				if (manager != null) {
+					CommandClientImpl client = manager.getCommandClientImpl();
+					// Null check cause we need to get the impl class here
+					if (client != null) {
+						// Execute the forged alias command
+						client.onEvent(aliasEvent);
+					}
+					else {
+						logWarning("Command client was null???");
+					}
+				} else {
+					logWarning("ShardingManager was null when handling alias command");
 				}
 			}
 
@@ -187,14 +277,14 @@ public class Bot extends ListenerAdapter {
 				try {
 					userDAO.setUsageLevel(UsageLevel.DONOR, event.getUser().getId());
 				} catch (SQLException throwable) {
-					LOGGER.log(Level.SEVERE, "Failed to assign usage level", throwable);
+					logSevere("Failed to assign usage level", throwable);
 				}
 			}
 			else if (assignedId.equals("1106638822252490832") || assignedId.equals("1106473242551664651")) {
 				try {
 					userDAO.setUsageLevel(UsageLevel.UNLIMITED, event.getUser().getId());
 				} catch (SQLException throwable) {
-					LOGGER.log(Level.SEVERE, "Failed to assign usage level", throwable);
+					logSevere("Failed to assign usage level", throwable);
 				}
 			}
 		}
@@ -217,7 +307,7 @@ public class Bot extends ListenerAdapter {
 					userDAO.setUsageLevel(UsageLevel.BASIC, event.getUser().getId());
 					membershipDAO.removeAllPremium(event.getUser().getId());
 				} catch (SQLException throwables) {
-					LOGGER.log(Level.SEVERE, "Failed to assign usage level", throwables);
+					logSevere("Failed to assign usage level", throwables);
 				}
 			}
 		}
@@ -261,7 +351,7 @@ public class Bot extends ListenerAdapter {
 				RssDAO.getInstance().removeAllSubsInChannel(event.getChannel().getId());
 				channelDAO.removeTextChannel(event.getChannel().asTextChannel());
 			} catch (SQLException e) {
-				LOGGER.warning("Ran into error when removing text channel from db", e);
+				logWarning("Ran into error when removing text channel from db", e);
 			}
 		});
 	}
@@ -291,8 +381,19 @@ public class Bot extends ListenerAdapter {
 
 	@Override
 	public void onShutdown(@NotNull ShutdownEvent event) {
-		executor.shutdown();
+		String shardId = event.getJDA() != null && event.getJDA().getShardInfo() != null
+				? String.valueOf(event.getJDA().getShardInfo().getShardId())
+				: "unknown";
+		logInfo("Shard " + shardId + " shut down (code=" + event.getCloseCode() + "); keeping shared executor active");
 		super.onShutdown(event);
+	}
+
+	public void shutdown() {
+		executor.shutdown();
+	}
+
+	boolean isExecutorShutdown() {
+		return executor.isShutdown();
 	}
 
 	private void checkVoiceLobby(GuildVoiceUpdateEvent event) {

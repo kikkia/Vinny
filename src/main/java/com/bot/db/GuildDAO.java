@@ -2,6 +2,7 @@ package com.bot.db;
 
 import com.bot.caching.GuildCache;
 import com.bot.db.mappers.GuildMapper;
+import com.bot.models.Alias;
 import com.bot.models.InternalGuild;
 import com.bot.utils.DbHelpers;
 import com.bot.utils.GuildUtils;
@@ -16,11 +17,14 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 public class GuildDAO {
-    private static final Logger LOGGER = new Logger(PlaylistDAO.class.getName());
+    private static final Logger LOGGER = new Logger(GuildDAO.class.getName());
     private final int DEFAULT_VOLUME = 100;
 
     private HikariDataSource write;
@@ -44,6 +48,12 @@ public class GuildDAO {
         this.aliasDAO = aliasDAO;
     }
 
+    public GuildDAO(HikariDataSource dataSource, AliasDAO aliasDAO, GuildCache cache) {
+        this.write = dataSource;
+        this.aliasDAO = aliasDAO;
+        this.cache = cache;
+    }
+
     public static GuildDAO getInstance() {
         if (instance == null)
             instance = new GuildDAO();
@@ -65,7 +75,7 @@ public class GuildDAO {
         String query = "SELECT * FROM guild WHERE id = ?";
         InternalGuild returned = null;
 
-        if (useCache) {
+        if (useCache && cache != null) {
             returned = cache.get(guildId);
         }
 
@@ -73,26 +83,30 @@ public class GuildDAO {
             return returned;
         }
 
-        Connection connection = null;
-        PreparedStatement statement = null;
-        ResultSet set = null;
-
-        try {
-            connection = write.getConnection();
-            statement = connection.prepareStatement(query);
+        try (Connection connection = write.getConnection();
+             PreparedStatement statement = connection.prepareStatement(query)) {
             statement.setString(1, guildId);
-            set = statement.executeQuery();
-            if (set.next()) {
-                returned = GuildMapper.mapSetToGuild(set);
-            }
-            if (returned != null) {
-                returned.setAliasList(aliasDAO.getGuildAliases(guildId));
-                cache.put(returned.getId(), returned);
+            try (ResultSet set = statement.executeQuery()) {
+                if (set.next()) {
+                    returned = GuildMapper.mapSetToGuild(set);
+                }
             }
         } catch (SQLException e) {
             LOGGER.severe("Failed to get guildById", e);
-        } finally {
-            DbHelpers.INSTANCE.close(statement, set, connection);
+            return null;
+        }
+
+        if (returned != null) {
+            try {
+                Map<String, Alias> aliases = aliasDAO.getGuildAliases(guildId);
+                returned.setAliasList(new ConcurrentHashMap<>(aliases != null ? aliases : Collections.emptyMap()));
+            } catch (SQLException e) {
+                LOGGER.severe("Failed to get aliases for guildById: " + guildId, e);
+                return null;
+            }
+            if (cache != null) {
+                cache.put(returned.getId(), returned);
+            }
         }
 
         return returned;
@@ -462,10 +476,14 @@ public class GuildDAO {
     // Whenever we update a guild we want to make sure its updated in the cache
     private void updateGuildInCache(String guildId) {
         InternalGuild guild = getGuildById(guildId, false);
-        cache.put(guildId, guild);
+        if (cache != null && guild != null) {
+            cache.put(guildId, guild);
+        }
     }
 
     public void updateGuildInCache(InternalGuild guild) {
-        cache.put(guild.getId(), guild);
+        if (cache != null && guild != null) {
+            cache.put(guild.getId(), guild);
+        }
     }
 }

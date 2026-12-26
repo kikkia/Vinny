@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -21,20 +22,31 @@ public class Cache<V> {
     private final MetricsManager metricsManager;
     private final String name;
     private final int maxIdleLifetime;
-    private final int maxTotalLifetime = 600; // 10 Mins, JDA caching does timeout eventually, we want to refresh this before it craps out
+    private final int maxTotalLifetime; // Default 10 Mins, JDA caching does timeout eventually, we want to refresh this before it craps out
     private final int maxSize;
     private final int cleanupInterval;
     private final ScheduledExecutorService executorService;
 
     protected Cache(String name, int max, int maxIdleLifetime, int cleanupInterval) {
+        this(name, max, maxIdleLifetime, cleanupInterval, 600, MetricsManager.Companion.getInstance());
+    }
+
+    protected Cache(String name, int max, int maxIdleLifetime, int cleanupInterval, int maxTotalLifetime, MetricsManager metricsManager) {
         this.maxIdleLifetime = maxIdleLifetime;
+        this.maxTotalLifetime = maxTotalLifetime;
         this.maxSize = max;
         this.cleanupInterval = cleanupInterval;
 
         this.name = name;
-        cacheMap = new ConcurrentHashMap(maxSize);
-        metricsManager = MetricsManager.Companion.getInstance();
-        executorService = new ScheduledThreadPoolExecutor(1);
+        this.cacheMap = new ConcurrentHashMap<>(Math.max(maxSize, 16));
+        this.metricsManager = metricsManager;
+
+        ThreadFactory threadFactory = runnable -> {
+            Thread thread = new Thread(runnable, "cache-cleanup-" + name);
+            thread.setDaemon(true);
+            return thread;
+        };
+        this.executorService = new ScheduledThreadPoolExecutor(1, threadFactory);
 
         // Starts a thread that will cleanup the cache every CHECK_INTERVAL seconds
         if (this.maxIdleLifetime > 0 && this.cleanupInterval > 0) {
@@ -43,9 +55,33 @@ public class Cache<V> {
         LOGGER.info(name + " cache initialized");
     }
 
+    protected void onEvicted(String key, V value) {
+    }
+
     @SuppressWarnings("unchecked")
     public void put(String key, V value) {
-        cacheMap.put(key, new CacheObject<>(value));
+        CacheObject<V> previous = (CacheObject<V>) cacheMap.put(key, new CacheObject<>(value));
+        if (previous != null && previous.value != value) {
+            onEvicted(key, previous.value);
+        }
+        if (maxSize > 0 && cacheMap.size() > maxSize) {
+            cleanup();
+            while (cacheMap.size() > maxSize) {
+                String oldestKey = null;
+                long oldestAccess = Long.MAX_VALUE;
+                for (Object entryKey : cacheMap.keySet()) {
+                    CacheObject<V> candidate = (CacheObject<V>) cacheMap.get(entryKey);
+                    if (candidate != null && candidate.lastAccessed < oldestAccess) {
+                        oldestAccess = candidate.lastAccessed;
+                        oldestKey = (String) entryKey;
+                    }
+                }
+                if (oldestKey == null) {
+                    break;
+                }
+                removeEntity(oldestKey);
+            }
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -54,25 +90,33 @@ public class Cache<V> {
 
         try {
             if (cacheObject == null) {
-                metricsManager.markCacheMiss(name);
+                if (metricsManager != null) {
+                    metricsManager.markCacheMiss(name);
+                }
                 return null;
             } else {
-                metricsManager.markCacheHit(name);
+                if (metricsManager != null) {
+                    metricsManager.markCacheHit(name);
+                }
                 cacheObject.lastAccessed = System.currentTimeMillis();
                 return cacheObject.value;
             }
         } finally {
-            metricsManager.updateCacheSize(name, cacheMap.size());
+            if (metricsManager != null) {
+                metricsManager.updateCacheSize(name, cacheMap.size());
+            }
         }
     }
 
     public void remove(String key) {
-        cacheMap.remove(key);
+        removeEntity(key);
     }
 
+    @SuppressWarnings("unchecked")
     public void removeAll() {
-        for (Object entry : cacheMap.keySet())
-            cacheMap.remove(entry);
+        for (Object key : new ArrayList<>(cacheMap.keySet())) {
+            removeEntity((String) key);
+        }
     }
 
     public int size() {
@@ -83,29 +127,33 @@ public class Cache<V> {
 
     @SuppressWarnings("unchecked")
     public void cleanup() {
+        try {
+            long now = System.currentTimeMillis();
+            ArrayList<String> deleteKeys = new ArrayList<>();
 
-        long now = System.currentTimeMillis();
-        ArrayList<String> deleteKeys;
+            for (Object key : cacheMap.keySet()) {
+                CacheObject<V> cacheObject = (CacheObject<V>) cacheMap.get(key);
 
-        deleteKeys = new ArrayList<>();
-        CacheObject<V> cacheObject;
-
-        for (Object key : cacheMap.keySet()) {
-            cacheObject = (CacheObject<V>) cacheMap.get(key);
-
-            if (cacheObject != null && (((now > ((maxIdleLifetime * 1000L) + cacheObject.lastAccessed))) || (now > (maxTotalLifetime * 1000) + cacheObject.addedTime))) {
-                deleteKeys.add((String) key);
+                if (cacheObject != null
+                        && ((maxIdleLifetime > 0 && now > ((maxIdleLifetime * 1000L) + cacheObject.lastAccessed))
+                        || (maxTotalLifetime > 0 && now > (maxTotalLifetime * 1000L) + cacheObject.addedTime))) {
+                    deleteKeys.add((String) key);
+                }
             }
-        }
 
-        for (String deleteKey : deleteKeys) {
-            removeEntity(deleteKey);
+            for (String deleteKey : deleteKeys) {
+                removeEntity(deleteKey);
+            }
+        } catch (Throwable t) {
+            LOGGER.warning("Exception during cache cleanup for " + name, t instanceof Exception ? (Exception) t : null);
         }
-
-        // LOGGER.info(name + " Cache cleanup complete. Removed " + deleteKeys.size() + " stale objects. " + name);
     }
 
+    @SuppressWarnings("unchecked")
     protected void removeEntity(String key) {
-        cacheMap.remove(key);
+        CacheObject<V> removed = (CacheObject<V>) cacheMap.remove(key);
+        if (removed != null) {
+            onEvicted(key, removed.value);
+        }
     }
 }

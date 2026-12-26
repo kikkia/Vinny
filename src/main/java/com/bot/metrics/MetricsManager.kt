@@ -15,12 +15,18 @@ import okhttp3.*
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 class MetricsManager private constructor() {
     // TODO: Health checks
     private var statsd: StatsDClient? = null
     private val config: VinnyConfig = VinnyConfig.instance()
     private val logger = Logger(this::class.java.name)
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
+        .build()
 
     init {
         // TODO: Better way of handling metrics names
@@ -303,44 +309,83 @@ class MetricsManager private constructor() {
     }
 
     fun updateLLStats() {
-        for (node in config.voiceConfig.nodes!!) {
-            val llUrl = node.address.replace("ws://", "")
-            val llToken = node.password
+        for (node in config.voiceConfig.nodes.orEmpty()) {
             val nodeName = node.name
             val nodeRegion = node.region ?: "N/A"
-            val request = Request.Builder()
-                .url("http://$llUrl/v4/stats")  // Build the URL from the request
-                .addHeader("Authorization", llToken)
-                .build()
+            try {
+                val statsUrl = buildLLStatsUrl(node.address)
+                val request = Request.Builder()
+                    .url(statsUrl)
+                    .addHeader("Authorization", node.password)
+                    .build()
 
-            OkHttpClient().newCall(request).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    // Handle request failure here
-                    logger.severe("LL stats request failed with error: ${e.message}", e)
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    // Handle successful response here
-                    if (!response.isSuccessful) {
-                        logger.warning("LL stats request failed with status code: ${response.code}")
-                    } else {
-                        try {
-                            val jsonResponse = response.body?.string()?.let { JSONObject(it) }
-                            // Process the parsed JSON data
-                            val active = jsonResponse!!.getInt("playingPlayers")
-                            val total = jsonResponse.getInt("players")
-                            updateActiveVoiceConnectionsCount(nodeName, nodeRegion, active.toLong())
-                            updateIdleVoiceConnectionsCount(nodeName, nodeRegion, (total - active).toLong())
-                        } catch (jsonException: JSONException) {
-                            logger.warning("LL stats error parsing JSON response: ${jsonException.message}")
-                        }
+                httpClient.newCall(request).enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        logger.severe("LL stats request failed for node $nodeName with error: ${e.message}", e)
                     }
-                }
-            })
+
+                    override fun onResponse(call: Call, response: Response) {
+                        handleLLStatsResponse(
+                            response,
+                            nodeName,
+                            { active, idle ->
+                                updateActiveVoiceConnectionsCount(nodeName, nodeRegion, active)
+                                updateIdleVoiceConnectionsCount(nodeName, nodeRegion, idle)
+                            },
+                            { msg -> logger.warning(msg) }
+                        )
+                    }
+                })
+            } catch (e: Exception) {
+                logger.warning("Failed to enqueue LL stats request for node $nodeName: ${e.message}", e)
+            }
         }
     }
 
     companion object {
+        @JvmStatic
+        fun buildLLStatsUrl(address: String): String {
+            val trimmed = address.trim()
+            val withHttpScheme = when {
+                trimmed.startsWith("ws://", ignoreCase = true) -> "http://" + trimmed.substring(5)
+                trimmed.startsWith("wss://", ignoreCase = true) -> "https://" + trimmed.substring(6)
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                    trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+                else -> "http://$trimmed"
+            }
+            return withHttpScheme.trimEnd('/') + "/v4/stats"
+        }
+
+        @JvmStatic
+        fun handleLLStatsResponse(
+            response: Response,
+            nodeName: String,
+            onMetrics: (active: Long, idle: Long) -> Unit,
+            onWarning: (String) -> Unit
+        ) {
+            response.use { res ->
+                if (!res.isSuccessful) {
+                    onWarning("LL stats request failed for node $nodeName with status code: ${res.code}")
+                    return
+                }
+                try {
+                    val bodyString = res.body?.string()
+                    if (bodyString.isNullOrBlank()) {
+                        onWarning("LL stats response body was empty for node $nodeName")
+                        return
+                    }
+                    val jsonResponse = JSONObject(bodyString)
+                    val active = jsonResponse.getInt("playingPlayers")
+                    val total = jsonResponse.getInt("players")
+                    onMetrics(active.toLong(), (total - active).toLong())
+                } catch (jsonException: JSONException) {
+                    onWarning("LL stats error parsing JSON response for node $nodeName: ${jsonException.message}")
+                } catch (ioException: IOException) {
+                    onWarning("LL stats error reading response body for node $nodeName: ${ioException.message}")
+                }
+            }
+        }
+
         var instance: MetricsManager? = null
             get() {
                 if (field == null) {

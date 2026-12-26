@@ -3,6 +3,7 @@ package com.bot.db;
 import com.bot.caching.TextChannelCache;
 import com.bot.db.mappers.TextChannelMapper;
 import com.bot.db.mappers.VoiceChannelMapper;
+import com.bot.models.Alias;
 import com.bot.models.InternalTextChannel;
 import com.bot.models.InternalVoiceChannel;
 import com.bot.utils.DbHelpers;
@@ -16,7 +17,10 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 public class ChannelDAO {
@@ -35,6 +39,12 @@ public class ChannelDAO {
     public ChannelDAO(HikariDataSource dataSource, AliasDAO aliasDAO) {
         this.write = dataSource;
         this.aliasDAO = aliasDAO;
+    }
+
+    public ChannelDAO(HikariDataSource dataSource, AliasDAO aliasDAO, TextChannelCache cache) {
+        this.write = dataSource;
+        this.aliasDAO = aliasDAO;
+        this.cache = cache;
     }
 
 
@@ -70,7 +80,7 @@ public class ChannelDAO {
     }
 
     public void addTextChannel(TextChannel textChannel) {
-        String query = "INSERT INTO text_channel(id, guild, name, nsfw_enabled) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE nsfw_enabled=VALUES(nsfw_enabled)";
+        String query = "INSERT INTO text_channel(id, guild, name, nsfw_enabled) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name), nsfw_enabled=VALUES(nsfw_enabled)";
         PreparedStatement preparedStatement = null;
         Connection connection = null;
 
@@ -84,8 +94,13 @@ public class ChannelDAO {
             preparedStatement.execute();
         } catch (SQLException e) {
             LOGGER.log(Level.SEVERE, "Failed to add text channel to the db: " + e.getMessage());
+            return;
         } finally {
             DbHelpers.INSTANCE.close(preparedStatement, null, connection);
+        }
+
+        if (cache != null) {
+            cache.remove(textChannel.getId());
         }
     }
 
@@ -118,8 +133,13 @@ public class ChannelDAO {
             preparedStatement.execute();
         } catch (SQLException e) {
             LOGGER.log(Level.SEVERE, "Failed to remove a text channel from db: " +e.getMessage());
+            return;
         } finally {
             DbHelpers.INSTANCE.close(preparedStatement, null, connection);
+        }
+
+        if (cache != null) {
+            cache.remove(channel.getId());
         }
     }
 
@@ -165,6 +185,10 @@ public class ChannelDAO {
         } finally {
             DbHelpers.INSTANCE.close(statement, null, connection);
         }
+
+        if (cache != null) {
+            cache.remove(textChannel.getId());
+        }
         return true;
     }
 
@@ -184,34 +208,40 @@ public class ChannelDAO {
 
     public InternalTextChannel getTextChannelForId(String channelId, boolean useCache) {
         String query = "SELECT c.id, c.name, c.guild, c.voice_enabled, c.announcement, c.nsfw_enabled, c.commands_enabled FROM text_channel c WHERE c.id = ?";
-        PreparedStatement statement = null;
         InternalTextChannel toReturn = null;
-        Connection connection = null;
-        ResultSet set = null;
 
-        if (useCache)
+        if (useCache && cache != null) {
             toReturn = cache.get(channelId);
+        }
 
         if (toReturn != null) {
             return toReturn;
         }
 
-        try {
-            connection = write.getConnection();
-            statement = connection.prepareStatement(query);
+        try (Connection connection = write.getConnection();
+             PreparedStatement statement = connection.prepareStatement(query)) {
             statement.setString(1, channelId);
-            set = statement.executeQuery();
+            try (ResultSet set = statement.executeQuery()) {
+                if (set.next()) {
+                    toReturn = TextChannelMapper.mapSetToInternalTextChannel(set);
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.severe("Failed to get Text channel: " + channelId + " for id..", e);
+            return null;
+        }
 
-            if (set.next()) {
-                toReturn = TextChannelMapper.mapSetToInternalTextChannel(set);
+        if (toReturn != null) {
+            try {
+                Map<String, Alias> aliases = aliasDAO.getChannelAliases(channelId);
+                toReturn.setAliases(new ConcurrentHashMap<>(aliases != null ? aliases : Collections.emptyMap()));
+            } catch (SQLException e) {
+                LOGGER.severe("Failed to get aliases for text channel: " + channelId, e);
+                return null;
             }
-            if (toReturn != null) {
-                toReturn.setAliases(aliasDAO.getChannelAliases(channelId));
+            if (cache != null) {
+                cache.put(channelId, toReturn);
             }
-        } catch (SQLException e ) {
-            LOGGER.severe("Failed to get Text channel: "+ channelId +" for id..", e);
-        } finally {
-            DbHelpers.INSTANCE.close(statement, set, connection);
         }
 
         return toReturn;
@@ -291,6 +321,8 @@ public class ChannelDAO {
 
     private void updateChannelInCache(String channelId) {
         InternalTextChannel channel = getTextChannelForId(channelId, false);
-        cache.put(channelId, channel);
+        if (cache != null && channel != null) {
+            cache.put(channelId, channel);
+        }
     }
 }

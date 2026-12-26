@@ -34,6 +34,10 @@ public class TextChannelCache {
         return cache.get(key);
     }
 
+    public void remove(String key) {
+        cache.remove(key);
+    }
+
     public void removeAll() {
         cache.removeAll();
     }

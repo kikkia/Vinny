@@ -1,6 +1,7 @@
 package com.bot.utils;
 
 import club.minnced.discord.webhook.WebhookClient;
+import club.minnced.discord.webhook.WebhookClientBuilder;
 import com.bot.ShardingManager;
 import com.bot.caching.WebhookClientCache;
 import com.bot.db.ScheduledCommandDAO;
@@ -18,13 +19,32 @@ import net.dv8tion.jda.internal.entities.GuildImpl;
 import net.dv8tion.jda.internal.entities.MemberImpl;
 import net.dv8tion.jda.internal.entities.ReceivedMessage;
 import net.dv8tion.jda.internal.entities.UserImpl;
+import okhttp3.OkHttpClient;
 
 import java.sql.SQLException;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.lang.Long.parseLong;
 
 public class ScheduledCommandUtils {
+
+    private static final OkHttpClient SHARED_WEBHOOK_HTTP_CLIENT = new OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .build();
+
+    private static final AtomicInteger WEBHOOK_THREAD_COUNTER = new AtomicInteger(1);
+    private static final ScheduledExecutorService SHARED_WEBHOOK_SCHEDULER =
+            Executors.newScheduledThreadPool(2, runnable -> {
+                Thread thread = new Thread(runnable, "webhook-client-" + WEBHOOK_THREAD_COUNTER.getAndIncrement());
+                thread.setDaemon(true);
+                return thread;
+            });
+    private static final ScheduledExecutorService NON_CLOSING_WEBHOOK_SCHEDULER =
+            new NonClosingScheduledExecutorService(SHARED_WEBHOOK_SCHEDULER);
 
     public static MetricsManager metricsManager;
 
@@ -125,7 +145,7 @@ public class ScheduledCommandUtils {
                 if (!vinnyHook.isPresent()) {
                     vinnyHook = Optional.of(channel.createWebhook("vinny").complete());
                 }
-                client = WebhookClient.withUrl(vinnyHook.get().getUrl());
+                client = buildSharedWebhookClient(vinnyHook.get().getUrl());
                 clientCache.put(channel.getId(), client);
             }
             
@@ -133,6 +153,18 @@ public class ScheduledCommandUtils {
         } else {
             throw new ScheduledCommandFailedException(ConstantStrings.SCHEDULED_WEBHOOK_FAIL);
         }
+    }
+
+    public static WebhookClient buildSharedWebhookClient(String url) {
+        return new WebhookClientBuilder(url)
+                .setHttpClient(SHARED_WEBHOOK_HTTP_CLIENT)
+                .setExecutorService(NON_CLOSING_WEBHOOK_SCHEDULER)
+                .setDaemon(true)
+                .build();
+    }
+
+    public static ScheduledExecutorService getSharedWebhookScheduler() {
+        return SHARED_WEBHOOK_SCHEDULER;
     }
 
     public static Optional<Webhook> findReusableVinnyWebhook(List<Webhook> hooks) {
@@ -145,5 +177,103 @@ public class ScheduledCommandUtils {
 
     public static boolean isScheduled(CommandEvent event) {
         return Objects.equals(event.getMessage().getNonce(), ConstantStrings.SCHEDULED_FLAG);
+    }
+
+    private static final class NonClosingScheduledExecutorService implements ScheduledExecutorService {
+        private final ScheduledExecutorService delegate;
+
+        private NonClosingScheduledExecutorService(ScheduledExecutorService delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+            return delegate.schedule(command, delay, unit);
+        }
+
+        @Override
+        public <V> ScheduledFuture<V> schedule(Callable<V> callable, long delay, TimeUnit unit) {
+            return delegate.schedule(callable, delay, unit);
+        }
+
+        @Override
+        public ScheduledFuture<?> scheduleAtFixedRate(Runnable command, long initialDelay, long period, TimeUnit unit) {
+            return delegate.scheduleAtFixedRate(command, initialDelay, period, unit);
+        }
+
+        @Override
+        public ScheduledFuture<?> scheduleWithFixedDelay(Runnable command, long initialDelay, long delay, TimeUnit unit) {
+            return delegate.scheduleWithFixedDelay(command, initialDelay, delay, unit);
+        }
+
+        @Override
+        public void shutdown() {
+            // No-op: shared pool must not be shut down when an individual WebhookClient closes.
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return false;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return false;
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return false;
+        }
+
+        @Override
+        public void close() {
+            // No-op: prevent Java 19+ ExecutorService.close() from spinning on awaitTermination().
+        }
+
+        @Override
+        public <T> Future<T> submit(Callable<T> task) {
+            return delegate.submit(task);
+        }
+
+        @Override
+        public <T> Future<T> submit(Runnable task, T result) {
+            return delegate.submit(task, result);
+        }
+
+        @Override
+        public Future<?> submit(Runnable task) {
+            return delegate.submit(task);
+        }
+
+        @Override
+        public <T> List<Future<T>> invokeAll(Collection<? extends Callable<T>> tasks) throws InterruptedException {
+            return delegate.invokeAll(tasks);
+        }
+
+        @Override
+        public <T> List<Future<T>> invokeAll(Collection<? extends Callable<T>> tasks, long timeout, TimeUnit unit) throws InterruptedException {
+            return delegate.invokeAll(tasks, timeout, unit);
+        }
+
+        @Override
+        public <T> T invokeAny(Collection<? extends Callable<T>> tasks) throws InterruptedException, ExecutionException {
+            return delegate.invokeAny(tasks);
+        }
+
+        @Override
+        public <T> T invokeAny(Collection<? extends Callable<T>> tasks, long timeout, TimeUnit unit) throws InterruptedException, ExecutionException, TimeoutException {
+            return delegate.invokeAny(tasks, timeout, unit);
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            delegate.execute(command);
+        }
     }
 }
