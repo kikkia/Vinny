@@ -137,12 +137,21 @@ public class ScheduledCommandUtils {
         }
     }
 
+    public static boolean canUseWebhook(TextChannel channel) {
+        return channel != null && channel.getGuild().getSelfMember()
+                .hasPermission(channel, Permission.VIEW_CHANNEL, Permission.MANAGE_WEBHOOKS);
+    }
+
+    public static boolean canDeliverToChannel(TextChannel channel) {
+        return channel != null && (canUseWebhook(channel) || channel.canTalk());
+    }
+
     public static WebhookClient getWebhookForChannel(CommandEvent commandEvent) throws ScheduledCommandFailedException {
         return getWebhookForChannel(commandEvent.getTextChannel());
     }
 
     public static WebhookClient getWebhookForChannel(TextChannel channel) throws ScheduledCommandFailedException {
-        if (channel.getGuild().getSelfMember().hasPermission(channel, Permission.VIEW_CHANNEL, Permission.MANAGE_WEBHOOKS)) {
+        if (canUseWebhook(channel)) {
 
             WebhookClientCache clientCache = WebhookClientCache.getInstance();
             WebhookClient client = clientCache.get(channel.getId());

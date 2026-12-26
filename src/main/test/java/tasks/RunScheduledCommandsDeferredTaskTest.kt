@@ -344,4 +344,112 @@ class RunScheduledCommandsDeferredTaskTest {
             }
         }
     }
+
+    @Test
+    fun testUndeliverableBacksOffThrottlesFailuresAndPrunesAfter24Hours() {
+        mockConstruction(Logger::class.java).use {
+            val ds = createH2DataSource()
+            val dao = ScheduledCommandDAO(ds)
+            val interval = 10 * 60 * 1000L // 10 min
+            val hourMs = 60 * 60 * 1000L
+            val dayMs = 24 * hourMs
+            var now = 5_000_000_000L
+            val initialLastRun = now - interval - 1_000L
+
+            var cmdId = 0
+            ds.connection.use { conn ->
+                cmdId = insertCommand(conn, "~r34 test", "guild-1", "ch-1", "u1", interval, initialLastRun)
+            }
+
+            val task = RunScheduledCommandsDeferredTask(
+                scheduledCommandDAO = dao,
+                metrics = null,
+                resolveTarget = { TargetResolution.Undeliverable("No SEND_MESSAGES or MANAGE_WEBHOOKS") },
+                dispatchCommand = { _, _ -> fail("Should not dispatch undeliverable command") },
+                clock = { now },
+                undeliverableBackoffMs = hourMs,
+                undeliverablePruneMinCount = 3,
+                undeliverablePruneDurationMs = dayMs,
+                undeliverableFailureLogIntervalMs = hourMs,
+                logger = null
+            )
+
+            // Hit 1 at t=0: backs off, logs 1 failure, NOT pruned
+            task.run()
+            assertEquals(1, getFailureCount(ds, cmdId))
+            assertEquals(now, getLastRun(ds, cmdId)) // clamped to <= now since backoff(1h) > interval(10m)
+
+            // Hit 2 at t=10m: still within 1h log throttle & < 24h duration
+            now += 10 * 60 * 1000L
+            task.run()
+            assertEquals(1, getFailureCount(ds, cmdId))
+            assertEquals(now, getLastRun(ds, cmdId))
+
+            // Hit 3 at t=20m: 3 hits total, still < 24h duration & within 1h throttle -> NOT pruned
+            now += 10 * 60 * 1000L
+            task.run()
+            assertEquals(1, getFailureCount(ds, cmdId))
+            assertEquals(now, getLastRun(ds, cmdId))
+
+            // Hit 4 at t=24h+1m: >= 3 hits AND >= 24h -> pruned + prune failure recorded
+            now = 5_000_000_000L + dayMs + 60_000L
+            task.run()
+            assertNull("Undeliverable command should be pruned after 24h+", getLastRun(ds, cmdId))
+            assertEquals(2, getFailureCount(ds, cmdId))
+        }
+    }
+
+    @Test
+    fun testUndeliverableStateResetsWhenPermissionRecovers() {
+        mockConstruction(Logger::class.java).use {
+            val ds = createH2DataSource()
+            val dao = ScheduledCommandDAO(ds)
+            val interval = 10 * 60 * 1000L
+            val hourMs = 60 * 60 * 1000L
+            val dayMs = 24 * hourMs
+            var now = 8_000_000_000L
+            val initialLastRun = now - interval - 1_000L
+            val jda = mock(JDA::class.java)
+            var currentResolution: TargetResolution = TargetResolution.Undeliverable("No perms")
+            var dispatchCount = 0
+
+            var cmdId = 0
+            ds.connection.use { conn ->
+                cmdId = insertCommand(conn, "~say hi", "guild-1", "ch-1", "u1", interval, initialLastRun)
+            }
+
+            val task = RunScheduledCommandsDeferredTask(
+                scheduledCommandDAO = dao,
+                metrics = null,
+                resolveTarget = { currentResolution },
+                dispatchCommand = { _, _ -> dispatchCount++ },
+                clock = { now },
+                undeliverableBackoffMs = hourMs,
+                undeliverablePruneMinCount = 3,
+                undeliverablePruneDurationMs = dayMs,
+                undeliverableFailureLogIntervalMs = hourMs,
+                logger = null
+            )
+
+            // Undeliverable at t=0 and t=12h
+            task.run()
+            now += 12 * hourMs
+            task.run()
+            assertEquals(2, getFailureCount(ds, cmdId))
+            assertEquals(now, getLastRun(ds, cmdId))
+
+            // Permission restored at t=18h -> resets tracking
+            now += 6 * hourMs
+            currentResolution = TargetResolution.Ready(jda)
+            task.run()
+            assertEquals(1, dispatchCount)
+
+            // Undeliverable again at t=25h (past original t=0 + 24h) -> must NOT prune
+            now += 7 * hourMs
+            currentResolution = TargetResolution.Undeliverable("No perms again")
+            task.run()
+            assertEquals(now, getLastRun(ds, cmdId))
+            assertEquals(3, getFailureCount(ds, cmdId))
+        }
+    }
 }

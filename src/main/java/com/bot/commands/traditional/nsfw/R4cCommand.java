@@ -27,6 +27,11 @@ public class R4cCommand extends NSFWCommand {
     @Override
     @Trace(operationName = "executeCommand", resourceName = "4chan")
     protected void executeCommand(CommandEvent commandEvent) {
+        if (ScheduledCommandUtils.isScheduled(commandEvent)
+                && !ScheduledCommandUtils.canDeliverToChannel(commandEvent.getTextChannel())) {
+            return;
+        }
+
         JSONObject thread = HttpUtils.getRandom4chanThreadFromBoard(commandEvent.getArgs());
 
         if (thread == null) {
@@ -60,28 +65,36 @@ public class R4cCommand extends NSFWCommand {
         }
 
         if (ScheduledCommandUtils.isScheduled(commandEvent)) {
-            try {
-                WebhookClient client = ScheduledCommandUtils.getWebhookForChannel(commandEvent);
-                client.send(buildWebhookMessage(commandEvent, imageUrl, title, thread, body));
-            } catch (ScheduledCommandFailedException e) {
-                logger.warning("r4c failed to get webhook", e);
-                commandEvent.replyWarning(e.getMessage());
+            if (ScheduledCommandUtils.canUseWebhook(commandEvent.getTextChannel())) {
+                try {
+                    WebhookClient client = ScheduledCommandUtils.getWebhookForChannel(commandEvent);
+                    client.send(buildWebhookMessage(commandEvent, imageUrl, title, thread, body));
+                    return;
+                } catch (ScheduledCommandFailedException e) {
+                    // Fall through to normal channel message if allowed
+                }
             }
-
+            if (commandEvent.getTextChannel().canTalk()) {
+                sendNormalMessage(commandEvent, imageUrl, title, thread, body, ext);
+            }
         } else {
-            EmbedBuilder builder = new EmbedBuilder();
-            if (imageUrl != null) {
-                builder.setImage(imageUrl);
-            }
-            builder.setAuthor(title);
-            builder.setDescription("Replies: " + thread.optInt("replies", 0) + " Images: " + thread.optInt("images", 0));
-            builder.setTitle(body);
-            builder.addField("link", "[Thread](http://boards.4channel.org/" + commandEvent.getArgs() + "/thread/" + thread.optInt("no", 0) + ")", false);
-            commandEvent.reply(builder.build());
+            sendNormalMessage(commandEvent, imageUrl, title, thread, body, ext);
+        }
+    }
 
-            if (imageUrl != null && ".webm".equals(ext)) {
-                commandEvent.reply(imageUrl);
-            }
+    private void sendNormalMessage(CommandEvent commandEvent, String imageUrl, String title, JSONObject thread, String body, String ext) {
+        EmbedBuilder builder = new EmbedBuilder();
+        if (imageUrl != null) {
+            builder.setImage(imageUrl);
+        }
+        builder.setAuthor(title);
+        builder.setDescription("Replies: " + thread.optInt("replies", 0) + " Images: " + thread.optInt("images", 0));
+        builder.setTitle(body);
+        builder.addField("link", "[Thread](http://boards.4channel.org/" + commandEvent.getArgs() + "/thread/" + thread.optInt("no", 0) + ")", false);
+        commandEvent.reply(builder.build());
+
+        if (imageUrl != null && ".webm".equals(ext)) {
+            commandEvent.reply(imageUrl);
         }
     }
 

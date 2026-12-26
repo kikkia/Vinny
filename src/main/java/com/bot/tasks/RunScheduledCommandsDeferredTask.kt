@@ -20,6 +20,10 @@ class RunScheduledCommandsDeferredTask internal constructor(
     private val fetchLimit: Int = 500,
     private val missingPruneThreshold: Int = 3,
     private val failureBackoffMs: Long = 5 * 60 * 1000L,
+    private val undeliverableBackoffMs: Long = 60 * 60 * 1000L,
+    private val undeliverablePruneMinCount: Int = 3,
+    private val undeliverablePruneDurationMs: Long = 24 * 60 * 60 * 1000L,
+    private val undeliverableFailureLogIntervalMs: Long = 60 * 60 * 1000L,
     private val logger: Logger? = Logger(RunScheduledCommandsDeferredTask::class.java.name)
 ) : Runnable {
 
@@ -27,8 +31,15 @@ class RunScheduledCommandsDeferredTask internal constructor(
         object NotOwned : TargetResolution()
         object ShardNotReady : TargetResolution()
         data class MissingResource(val reason: String) : TargetResolution()
+        data class Undeliverable(val reason: String) : TargetResolution()
         data class Ready(val jda: JDA) : TargetResolution()
     }
+
+    private data class UndeliverableState(
+        val firstSeenAtMs: Long,
+        val failureCount: Int,
+        val lastFailureRecordedAtMs: Long
+    )
 
     constructor() : this(
         scheduledCommandDAO = ScheduledCommandDAO.getInstance(),
@@ -39,9 +50,10 @@ class RunScheduledCommandsDeferredTask internal constructor(
     )
 
     private val consecutiveMissingCounts = ConcurrentHashMap<Int, Int>()
+    private val undeliverableStates = ConcurrentHashMap<Int, UndeliverableState>()
 
-    private fun computeBackoffLastRun(sCommand: ScheduledCommand, now: Long): Long {
-        val effectiveBackoff = minOf(failureBackoffMs, sCommand.interval.coerceAtLeast(1L))
+    private fun computeBackoffLastRun(sCommand: ScheduledCommand, now: Long, backoffMs: Long = failureBackoffMs): Long {
+        val effectiveBackoff = minOf(backoffMs, sCommand.interval.coerceAtLeast(1L))
         return (now + effectiveBackoff - sCommand.interval).coerceAtMost(now)
     }
 
@@ -70,6 +82,7 @@ class RunScheduledCommandsDeferredTask internal constructor(
                                 logger?.warning("Failed to prune scheduled command ${sCommand.id}", e)
                             }
                             consecutiveMissingCounts.remove(sCommand.id)
+                            undeliverableStates.remove(sCommand.id)
                             logger?.warning("Pruned scheduled command ${sCommand.id} after $misses consecutive missing resource checks: ${resolution.reason}")
                         } else {
                             try {
@@ -81,11 +94,57 @@ class RunScheduledCommandsDeferredTask internal constructor(
                         failedCount++
                     }
 
+                    is TargetResolution.Undeliverable -> {
+                        val prev = undeliverableStates[sCommand.id]
+                        val shouldLogFailure: Boolean
+                        val state = if (prev == null) {
+                            shouldLogFailure = true
+                            UndeliverableState(firstSeenAtMs = now, failureCount = 1, lastFailureRecordedAtMs = now)
+                        } else {
+                            shouldLogFailure = (now - prev.lastFailureRecordedAtMs) >= undeliverableFailureLogIntervalMs
+                            prev.copy(
+                                failureCount = prev.failureCount + 1,
+                                lastFailureRecordedAtMs = if (shouldLogFailure) now else prev.lastFailureRecordedAtMs
+                            )
+                        }
+                        undeliverableStates[sCommand.id] = state
+
+                        val durationMs = now - state.firstSeenAtMs
+                        if (state.failureCount >= undeliverablePruneMinCount && durationMs >= undeliverablePruneDurationMs) {
+                            scheduledCommandDAO.recordFailure(
+                                sCommand,
+                                "Pruned after ${state.failureCount} undeliverable checks over ${durationMs / 3_600_000L}h: ${resolution.reason}"
+                            )
+                            try {
+                                scheduledCommandDAO.removeScheduledCommand(sCommand.id)
+                            } catch (e: Exception) {
+                                logger?.warning("Failed to prune undeliverable scheduled command ${sCommand.id}", e)
+                            }
+                            undeliverableStates.remove(sCommand.id)
+                            consecutiveMissingCounts.remove(sCommand.id)
+                            logger?.warning("Pruned undeliverable scheduled command ${sCommand.id} after ${state.failureCount} checks over ${durationMs / 3_600_000L}h: ${resolution.reason}")
+                        } else {
+                            if (shouldLogFailure) {
+                                scheduledCommandDAO.recordFailure(sCommand, resolution.reason)
+                            }
+                            try {
+                                scheduledCommandDAO.updateLastRun(
+                                    sCommand.id,
+                                    computeBackoffLastRun(sCommand, now, undeliverableBackoffMs)
+                                )
+                            } catch (e: Exception) {
+                                logger?.warning("Failed to update backoff last_run for undeliverable scheduled command ${sCommand.id}", e)
+                            }
+                        }
+                        failedCount++
+                    }
+
                     is TargetResolution.Ready -> {
                         try {
                             dispatchCommand(sCommand, resolution.jda)
                             scheduledCommandDAO.updateLastRun(sCommand.id, now)
                             consecutiveMissingCounts.remove(sCommand.id)
+                            undeliverableStates.remove(sCommand.id)
                             metrics?.markScheduledCommandRan(sCommand)
                             commandRanCount++
                         } catch (e: Exception) {
@@ -133,8 +192,10 @@ class RunScheduledCommandsDeferredTask internal constructor(
             if (jda.getGuildById(cmd.guild) == null) {
                 return TargetResolution.MissingResource("Guild ${cmd.guild} not found on connected shard ${shard.id}")
             }
-            if (jda.getTextChannelById(cmd.channel) == null) {
-                return TargetResolution.MissingResource("Channel ${cmd.channel} not found in guild ${cmd.guild}")
+            val channel = jda.getTextChannelById(cmd.channel)
+                ?: return TargetResolution.MissingResource("Channel ${cmd.channel} not found in guild ${cmd.guild}")
+            if (!ScheduledCommandUtils.canDeliverToChannel(channel)) {
+                return TargetResolution.Undeliverable("Cannot send messages or manage webhooks in channel ${cmd.channel} in guild ${cmd.guild}")
             }
             return TargetResolution.Ready(jda)
         }

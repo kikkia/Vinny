@@ -27,6 +27,12 @@ public class Rule34Command extends NSFWCommand {
     @Override
     @Trace(operationName = "executeCommand", resourceName = "rule34")
     protected void executeCommand(CommandEvent commandEvent) {
+        // Skip early if scheduled in a channel we cannot deliver to at all
+        if (ScheduledCommandUtils.isScheduled(commandEvent)
+                && !ScheduledCommandUtils.canDeliverToChannel(commandEvent.getTextChannel())) {
+            return;
+        }
+
         // This stuff is against discord ToS
         if (TheGreatCCPFilter.Companion.containsNoNoTags(commandEvent.getArgs())) {
             commandEvent.replyWarning("The search terms contain tags that are banned on discord, so I can't post them here.");
@@ -47,13 +53,17 @@ public class Rule34Command extends NSFWCommand {
             return;
         }
         if (ScheduledCommandUtils.isScheduled(commandEvent)) {
-            WebhookClient client;
-            try {
-                client = ScheduledCommandUtils.getWebhookForChannel(commandEvent);
-                client.send(buildWebhookMessage(selected, commandEvent));
-            } catch (ScheduledCommandFailedException e) {
-                logger.warning("Failed to get webhook r34", e);
-                commandEvent.replyWarning(e.getMessage());
+            if (ScheduledCommandUtils.canUseWebhook(commandEvent.getTextChannel())) {
+                try {
+                    WebhookClient client = ScheduledCommandUtils.getWebhookForChannel(commandEvent);
+                    client.send(buildWebhookMessage(selected, commandEvent));
+                    return;
+                } catch (ScheduledCommandFailedException e) {
+                    // Fall through to normal channel message if allowed
+                }
+            }
+            if (commandEvent.getTextChannel().canTalk()) {
+                commandEvent.getChannel().sendMessage(selected).queue();
             }
         } else {
             String refreshButtonId = "refresh-r34-" + args;

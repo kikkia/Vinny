@@ -19,11 +19,17 @@ class SayCommand : GeneralCommand() {
     @Trace(operationName = "executeCommand", resourceName = "Say")
     override fun executeCommand(commandEvent: CommandEvent) {
         if (ScheduledCommandUtils.isScheduled(commandEvent)) {
-            try {
-                val webhook = ScheduledCommandUtils.getWebhookForChannel(commandEvent)
-                webhook.send(buildWebhookMessage(commandEvent))
-            } catch (e : ScheduledCommandFailedException) {
-                commandEvent.replyWarning(e.message)
+            if (ScheduledCommandUtils.canUseWebhook(commandEvent.textChannel)) {
+                try {
+                    val webhook = ScheduledCommandUtils.getWebhookForChannel(commandEvent)
+                    webhook.send(buildWebhookMessage(commandEvent))
+                    return
+                } catch (_: ScheduledCommandFailedException) {
+                    // Fall through to normal channel message if allowed
+                }
+            }
+            if (commandEvent.textChannel.canTalk()) {
+                commandEvent.reply(FormattingUtils.cleanSayCommand(commandEvent))
             }
         } else {
             commandEvent.reply(FormattingUtils.cleanSayCommand(commandEvent))
