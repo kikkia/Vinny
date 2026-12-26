@@ -2,7 +2,8 @@ package com.bot.db;
 
 import com.bot.models.ScheduledCommand;
 import com.bot.utils.Logger;
-import com.zaxxer.hikari.HikariDataSource;
+
+import javax.sql.DataSource;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -14,13 +15,17 @@ import java.util.List;
 public class ScheduledCommandDAO {
     private static final Logger LOGGER = new Logger(ScheduledCommandDAO.class.getName());
 
-    private HikariDataSource write;
+    private DataSource write;
     private static ScheduledCommandDAO instance;
 
     private ScheduledCommandDAO() {
         if (instance == null) {
             initialize();
         }
+    }
+
+    public ScheduledCommandDAO(DataSource dataSource) {
+        this.write = dataSource;
     }
 
     public static ScheduledCommandDAO getInstance() {
@@ -51,12 +56,31 @@ public class ScheduledCommandDAO {
     }
 
     public void updateLastRun(int id) throws SQLException {
+        updateLastRun(id, System.currentTimeMillis());
+    }
+
+    public void updateLastRun(int id, long lastRun) throws SQLException {
         String query = "UPDATE scheduled_command SET last_run=? WHERE id=?";
         try(Connection connection = write.getConnection()) {
             try(PreparedStatement preparedStatement = connection.prepareStatement(query)) {
-                preparedStatement.setLong(1, System.currentTimeMillis());
+                preparedStatement.setLong(1, lastRun);
                 preparedStatement.setInt(2, id);
                 preparedStatement.execute();
+            }
+        }
+    }
+
+    public List<ScheduledCommand> getDueScheduledCommands(long now, int limit) throws SQLException {
+        String query = "SELECT id, command, guild, channel, author, interval_time, last_run " +
+                "FROM scheduled_command " +
+                "WHERE last_run <= ? - interval_time " +
+                "ORDER BY (last_run + interval_time) ASC, id ASC " +
+                "LIMIT ?";
+        try (Connection connection = write.getConnection()) {
+            try (PreparedStatement statement = connection.prepareStatement(query)) {
+                statement.setLong(1, now);
+                statement.setInt(2, limit);
+                return getCommands(statement);
             }
         }
     }

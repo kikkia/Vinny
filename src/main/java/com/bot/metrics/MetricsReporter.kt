@@ -92,8 +92,9 @@ class MetricsReporter : Runnable {
                 disconnectedSessions.add(conn.guild.idLong)
                 continue
             }
-            if (conn.isConnected() && conn.guild.selfMember.voiceState!!.channel != null) {
-                usersInVoice += conn.guild.selfMember.voiceState!!.channel!!.members.size - 1
+            val channel = conn.guild.selfMember.voiceState?.channel
+            if (conn.isConnected() && channel != null) {
+                usersInVoice += (channel.members.size - 1).coerceAtLeast(0)
                 queuedTracks += (1 + conn.getQueuedTracks().size)
                 metricsManager.markConnectionAge(conn.getAge(), link.node.name)
                 metricsManager.markActiveVoiceConnection(link.node.name, conn.region?.name ?: "unknown", conn.autoplay, conn.isRadio())

@@ -113,14 +113,11 @@ class ButtonInteractionListener: ListenerAdapter() {
     private fun verifyVoice(event: ButtonInteractionEvent) {
         // Voice buttons are fun since we need to do some checks for them
         // Are we in voice?
-        val weAreConnected = event.guild!!.selfMember.voiceState != null && event.guild!!.selfMember.voiceState!!.inAudioChannel()
-        val theyAreConnected = event.member!!.voiceState != null && event.member!!.voiceState!!.inAudioChannel()
-        if (!weAreConnected) {
-            throw UserVisibleException("BUTTON_VOICE_NO_SESSION")
-        }
+        val ourChannel = event.guild?.selfMember?.voiceState?.channel
+            ?: throw UserVisibleException("BUTTON_VOICE_NO_SESSION")
         // Are they in the same channel?
-        val ourChannel = event.guild!!.selfMember.voiceState!!.channel!!.asVoiceChannel()
-        if (!theyAreConnected || ourChannel != event.member!!.voiceState!!.channel!!.asVoiceChannel()) {
+        val theirChannel = event.member?.voiceState?.channel
+        if (theirChannel == null || ourChannel != theirChannel) {
             throw UserVisibleException("BUTTON_VOICE_USER_NOT_IN_CHANNEL")
         }
 

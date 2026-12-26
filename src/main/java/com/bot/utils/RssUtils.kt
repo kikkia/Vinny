@@ -1,5 +1,6 @@
 package com.bot.utils
 
+import club.minnced.discord.webhook.send.AllowedMentions
 import club.minnced.discord.webhook.send.WebhookMessage
 import club.minnced.discord.webhook.send.WebhookMessageBuilder
 import com.bot.db.RssDAO
@@ -9,10 +10,61 @@ import datadog.trace.api.Trace
 import net.dv8tion.jda.api.JDA
 import net.dv8tion.jda.api.Permission
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 class RssUtils {
     companion object {
-        val logger = Logger(this::class.java.simpleName)
+        val logger by lazy { Logger(this::class.java.simpleName) }
+
+        private data class NsfwCacheEntry(val nsfw: Boolean, val expiresAtMs: Long)
+
+        private val nsfwCache = ConcurrentHashMap<String, NsfwCacheEntry>()
+        private const val NSFW_CACHE_TTL_MS = 5 * 60 * 1000L
+        private const val NSFW_CACHE_MAX_SIZE = 10_000
+
+        @JvmStatic
+        fun invalidateNsfwCache(subject: String, provider: Int) {
+            nsfwCache.remove("$provider:$subject")
+        }
+
+        @JvmStatic
+        fun clearNsfwCache() {
+            nsfwCache.clear()
+        }
+
+        internal fun isSubscriptionNsfw(
+            cleanedSubject: String,
+            provider: Int,
+            rssDAO: RssDAO = RssDAO.getInstance(),
+            clock: () -> Long = { System.currentTimeMillis() },
+            onError: ((String, Exception) -> Unit)? = null
+        ): Boolean {
+            val key = "$provider:$cleanedSubject"
+            val now = clock()
+            val cached = nsfwCache[key]
+            if (cached != null && cached.expiresAtMs > now) {
+                return cached.nsfw
+            }
+            val sub = try {
+                rssDAO.getBySubjectAndProvider(cleanedSubject, provider)
+            } catch (e: Exception) {
+                val msg = "Failed to fetch RSS subscription NSFW status for $key"
+                if (onError != null) {
+                    onError(msg, e)
+                } else {
+                    logger.warning(msg, e)
+                }
+                return false
+            }
+            if (sub == null) {
+                return false
+            }
+            if (nsfwCache.size >= NSFW_CACHE_MAX_SIZE) {
+                nsfwCache.clear()
+            }
+            nsfwCache[key] = NsfwCacheEntry(sub.nsfw, now + NSFW_CACHE_TTL_MS)
+            return sub.nsfw
+        }
 
         @Trace(operationName = "SendRSSUpdate", resourceName = "Vinny-RSS")
         fun sendRssUpdate(rssUpdate: RssUpdate, jda : JDA) {
@@ -30,7 +82,7 @@ class RssUtils {
                         .replace("**VINNY**Live", "")
 
                 if (!channel.isNSFW &&
-                        RssDAO.getInstance().getBySubjectAndProvider(cleanedSubject, rssUpdate.provider).nsfw) {
+                        isSubscriptionNsfw(cleanedSubject, rssUpdate.provider)) {
                     if (channel.canTalk()) {
                         channel.sendMessage(ConstantStrings.RSS_NSFW_DENY).queue()
                     }
@@ -104,6 +156,7 @@ class RssUtils {
                     .setUsername("Vinny")
                     .setAvatarUrl(jda.selfUser.avatarUrl)
                     .setContent(msg)
+                    .setAllowedMentions(AllowedMentions.none())
                     .build()
         }
 

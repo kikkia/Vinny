@@ -121,6 +121,14 @@ class MetricsManager private constructor() {
         statsd!!.incrementCounter("rss.channelNotFound", providerTag, cId)
     }
 
+    fun markRssEventDropped() {
+        statsd!!.incrementCounter("rss.dropped")
+    }
+
+    fun markRssEventMalformed() {
+        statsd!!.incrementCounter("rss.malformed")
+    }
+
     fun markRouletteDed() {
         statsd!!.incrementCounter("roulette.ded")
     }

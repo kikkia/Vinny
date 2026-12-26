@@ -13,6 +13,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import org.apache.log4j.Logger
 import org.json.JSONObject
 import java.util.*
 
@@ -39,6 +40,7 @@ data class OauthSetupResponse(val userCode: String,
 
 class Oauth2Utils {
     companion object {
+        private val logger = Logger.getLogger(Oauth2Utils::class.java.name)
         val client = OkHttpClient()
         private val oauthProperties = VinnyConfig.instance().voiceConfig.oauthConfig
         private val oauthConfigDAO = OauthConfigDAO.getInstance()
@@ -72,25 +74,23 @@ class Oauth2Utils {
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         val statusCode = response.code
-                        println("Error: Status code $statusCode")
+                        logger.warn("OAuth device code request failed with status code $statusCode")
                         return OauthSetupResponse("", "", 0, 0, "", false)
                     }
 
                     val responseBody = response.body!!.string()
                     val responseJson = JSONObject(responseBody)
-                    // Process the response JSON object
-                    println("Response JSON: $responseJson")
                     return OauthSetupResponse.fromJsonObject(responseJson)
                 }
             } catch (e: Exception) {
-                println("Error: ${e.message}")
+                logger.error("OAuth device code request failed: ${e.message}", e)
                 return OauthSetupResponse("", "", 0, 0, "", false)
             }
         }
 
         // Refreshes token and updates state in db
         fun refreshAccessToken(oauthConfig: OauthConfig): OauthConfig {
-            println("Refreshing token")
+            logger.info("Refreshing OAuth access token for user ${oauthConfig.userId}")
             val jsonObject = JSONObject()
                     .put("client_id", oauthProperties.clientId)
                     .put("client_secret", oauthProperties.clientSecret)
@@ -106,7 +106,7 @@ class Oauth2Utils {
                 client.newCall(request).execute().use { res ->
                     if (!res.isSuccessful) {
                         val statusCode = res.code
-                        println("Error: Status code $statusCode")
+                        logger.warn("OAuth token refresh failed with status code $statusCode")
                         throw OauthRefreshException("Failed to refresh oauth token. You may need to login again, try `~login` again to fix. Status code: $statusCode")
                     }
 
@@ -118,10 +118,13 @@ class Oauth2Utils {
                     return toReturn
                 }
             } catch (e: Exception) {
-                println("Error: ${e.message}")
+                logger.error("OAuth token refresh error: ${e.message}", e)
                 // Save a failed oauth refresh
                 oauthConfig.healthy = false
                 oauthConfigDAO.setOauthConfig(oauthConfig)
+                if (e is OauthRefreshException) {
+                    throw e
+                }
                 throw OauthRefreshException("Unexpected Exception encountered during token refresh: ${e.message}")
             }
         }

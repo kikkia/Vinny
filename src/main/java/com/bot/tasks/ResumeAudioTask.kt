@@ -4,6 +4,7 @@ import com.bot.db.ResumeAudioDAO
 import com.bot.utils.Logger
 import com.bot.voice.GuildVoiceProvider
 import net.dv8tion.jda.api.entities.Guild
+import net.dv8tion.jda.api.entities.channel.middleman.AudioChannel
 import net.dv8tion.jda.api.events.session.ReadyEvent
 import java.util.*
 
@@ -30,10 +31,10 @@ class ResumeAudioTask(private val readyEvent: ReadyEvent) : Thread() {
                     val resumeSetup = resumeAudioDAO.getResumeGuild(guild.id)
                     val connection = guildVoiceProvider.getGuildVoiceConnection(guild)
                     connection.lastTextChannel = guild.getTextChannelById(resumeSetup.textChannelId)
-                    val channel = guild.getVoiceChannelById(resumeSetup.voiceChannelId)
+                    val channel = guild.getChannelById(AudioChannel::class.java, resumeSetup.voiceChannelId)
                     if (channel == null || connection.lastTextChannel == null) {
                         logger.warning("Voice or text channel not found when rebooting voice failing guild: ${guild.id}")
-                        return
+                        continue
                     }
                     connection.resumeAudioAfterReboot(resumeSetup, channel)
                     resumeAudioDAO.deleteAllForGuildId(guild.id)

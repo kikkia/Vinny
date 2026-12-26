@@ -54,9 +54,18 @@ public class ScheduledCommandUtils {
     }
 
     private static Message generateScheduledMessage(ScheduledCommand command, JDA jda) {
+        if (jda == null) {
+            throw new IllegalStateException("JDA instance is null for scheduled command " + command.getId());
+        }
         User user = new UserImpl(parseLong(command.getAuthor()), (JDAImpl) jda);
         Guild guild = jda.getGuildById(command.getGuild());
+        if (guild == null) {
+            throw new IllegalStateException("Guild " + command.getGuild() + " not found for scheduled command " + command.getId());
+        }
         TextChannel channel = jda.getTextChannelById(command.getChannel());
+        if (channel == null) {
+            throw new IllegalStateException("TextChannel " + command.getChannel() + " not found in guild " + command.getGuild() + " for scheduled command " + command.getId());
+        }
         return new ReceivedMessage(123,
                 parseLong(command.getChannel()),
                 parseLong(command.getGuild()),

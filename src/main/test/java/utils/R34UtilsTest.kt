@@ -71,6 +71,16 @@ class R34UtilsTest {
     }
 
     @Test
+    fun testBuildPahealUrlRejectsMoreThanThreeTags() {
+        assertEquals(
+            "https://rule34.paheal.net/rss/images/a%20b%20c/1",
+            R34Utils.buildPahealUrl("a b c")
+        )
+        assertNull(R34Utils.buildPahealUrl("a b c d"))
+        assertNull(R34Utils.buildPahealUrl("a+b+c+d"))
+    }
+
+    @Test
     fun testBuildAutocompleteUrlUsesHttpsAndEncodesSpecialChars() {
         val url = R34Utils.buildAutocompleteUrl("red fox&co#1[2]")
         assertEquals(

@@ -11,10 +11,12 @@ class TestLofiCommand : OwnerCommand() {
     }
 
     override fun executeCommand(commandEvent: CommandEvent) {
-        var content = ""
-        for (station in LofiRadioService.radioStations.values) {
-            content += "${station.name} - ${station.getNowPlaying().title}\n"
+        val content = buildString {
+            for (station in LofiRadioService.radioStations.values) {
+                val title = station.getNowPlaying()?.title ?: "Nothing playing"
+                append("${station.name} - $title\n")
+            }
         }
-        commandEvent.reply(content)
+        commandEvent.reply(if (content.isBlank()) "No radio stations loaded." else content)
     }
 }

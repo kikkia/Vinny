@@ -30,7 +30,9 @@ import net.dv8tion.jda.api.entities.Guild
 import net.dv8tion.jda.api.entities.Message
 import net.dv8tion.jda.api.entities.channel.concrete.VoiceChannel
 import net.dv8tion.jda.api.entities.channel.middleman.AudioChannel
+import net.dv8tion.jda.api.entities.channel.middleman.GuildMessageChannel
 import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel
+import net.dv8tion.jda.api.exceptions.InsufficientPermissionException
 import org.apache.log4j.Logger
 import reactor.kotlin.core.publisher.toMono
 import java.time.Instant
@@ -51,6 +53,7 @@ class GuildVoiceConnection(val guild: Guild) {
     var autoplay = GuildDAO.getInstance().isGuildPremium(guild.id)
     var volumeLocked = false
     private var created = Instant.now()
+    @Volatile
     var region: VoiceRegion? = null
     var oauthConfig: OauthConfig? = null
     var oauthConfigDAO = OauthConfigDAO.getInstance()
@@ -72,19 +75,28 @@ class GuildVoiceConnection(val guild: Guild) {
     fun setRadio(controlEvent: CommandControlEvent) {
         joinChannel(controlEvent)
         lastTextChannel = controlEvent.getChannel()
-        setRadio(LofiRadioService.randomStation())
+        val station = LofiRadioService.randomStation()
+            ?: throw UserExposableException("Radio stations are currently unavailable. Please try again later.")
+        setRadio(station, 0)
     }
 
-    fun setRadio(station: LofiRadioStation) {
+    fun setRadio(station: LofiRadioStation, retryCount: Int = 0) {
         // Clear tracks for now, maybe we can hold them if they exist
         trackProvider.clearAll()
         radioStation = station
-        loadRadioTrack()
+        loadRadioTrack(retryCount)
     }
 
-    fun loadRadioTrack() {
-        val toPlay = radioStation!!.getNowPlaying()
-        getLink().loadItem("${LofiRadioService.RADIO_PREFIX}${radioStation!!.id}").subscribe(LLLRadioHandler(this, toPlay))
+    fun loadRadioTrack(retryCount: Int = 0) {
+        val station = radioStation ?: return
+        val toPlay = station.getNowPlaying()
+        if (toPlay == null) {
+            sendMessageToChannel("Failed to load radio station playlist, stopping radio.")
+            stopRadio()
+            return
+        }
+        getLink().loadItem("${LofiRadioService.RADIO_PREFIX}${station.id}")
+            .subscribe(LLLRadioHandler(this, toPlay, retryCount))
     }
 
     fun isRadio(): Boolean {
@@ -102,7 +114,7 @@ class GuildVoiceConnection(val guild: Guild) {
         val toJoin = controlEvent.getMember().voiceState?.channel
             ?: throw NotInVoiceException("You are not in a voice channel! Please join one to use this command.")
         try {
-            joinChannel(toJoin.asVoiceChannel())
+            joinChannel(toJoin)
         } catch (e: UserExposableException) {
             throw e
         } catch (e: UserVisibleException) {
@@ -114,7 +126,7 @@ class GuildVoiceConnection(val guild: Guild) {
         }
     }
 
-    fun joinChannel(channel: VoiceChannel) {
+    fun joinChannel(channel: AudioChannel) {
         if (channel == channel.guild.selfMember.voiceState?.channel && isConnected()) {
             if (oauthConfig == null) {
                 findOauth(channel)
@@ -130,7 +142,7 @@ class GuildVoiceConnection(val guild: Guild) {
             throw UserExposableException("I do not have permissions to connect to that channel")
         }
 
-        if (!channel.guild.selfMember.hasPermission(channel, Permission.VOICE_SPEAK)) {
+        if (channel is VoiceChannel && !channel.guild.selfMember.hasPermission(channel, Permission.VOICE_SPEAK)) {
             throw UserExposableException("I do not have permissions to speak in that channel")
         }
 
@@ -188,7 +200,7 @@ class GuildVoiceConnection(val guild: Guild) {
         if (trackProvider.getNowPlaying() == track) {
             playTrack(track)
         } else {
-            lastTextChannel!!.sendMessage("Queued up `${track.track.info.title}`.").queue()
+            lastTextChannel?.sendMessage("Queued up `${track.track.info.title}`.")?.queue()
         }
     }
 
@@ -203,7 +215,7 @@ class GuildVoiceConnection(val guild: Guild) {
                 playTrack(track)
             }
         }
-        lastTextChannel!!.sendMessage("Queued up ${tracks.size} tracks.").queue()
+        lastTextChannel?.sendMessage("Queued up ${tracks.size} tracks.")?.queue()
     }
 
     // Queue up track from playlist and then start load if there is a next track
@@ -254,10 +266,10 @@ class GuildVoiceConnection(val guild: Guild) {
         val newIndex = index+1
         updateLoadingMessage(loadingMessage, resumeSetup.tracks, newIndex, failedCount)
         if (queuedTrack != null) {
-            if (trackProvider.getNowPlaying() == null) {
-                playTrack(queuedTrack) {seek(resumeSetup.tracks[index].position, queuedTrack)}
-            }
             trackProvider.addTrack(queuedTrack)
+            if (trackProvider.getNowPlaying() == queuedTrack) {
+                playTrack(queuedTrack, resumeSetup.tracks[index].position)
+            }
         }
         if (newIndex == resumeSetup.tracks.size) {
             return
@@ -271,13 +283,13 @@ class GuildVoiceConnection(val guild: Guild) {
     fun queueRadioTrack(track: RadioQueuedAudioTrack) {
         trackProvider.addTrack(track)
         if (trackProvider.getNowPlaying() == track) {
-            playTrack(track) {seek(radioStation!!.getNowPlaying().getCurrentTime(), track)}
+            playTrack(track, track.playlistItem.getCurrentTime())
         } else {
-            lastTextChannel!!.sendMessage("Queued up `${track.getTitle()}`.").queue()
+            lastTextChannel?.sendMessage("Queued up `${track.getTitle()}`.")?.queue()
         }
     }
 
-    fun resumeAudioAfterReboot(resumeSetup: ResumeAudioGuild, channel: VoiceChannel) {
+    fun resumeAudioAfterReboot(resumeSetup: ResumeAudioGuild, channel: AudioChannel) {
         volume = resumeSetup.volume
         volumeLocked = resumeSetup.volumeLocked
         if (resumeSetup.oauth != null) {
@@ -298,8 +310,9 @@ class GuildVoiceConnection(val guild: Guild) {
             radioStation = LofiRadioService.getStation(resumeSetup.tracks[0].trackUrl.replace(LofiRadioService.RADIO_PREFIX, ""))
         }
 
-        lastTextChannel!!.sendMessage(translator.translate("VOICE_REBOOT_RESUME", guild.locale.locale)).queue()
-        val loadingMessage = lastTextChannel!!.sendMessage("Loading previous queue...").complete()
+        val textChannel = lastTextChannel ?: return
+        textChannel.sendMessage(translator.translate("VOICE_REBOOT_RESUME", guild.locale.locale)).queue()
+        val loadingMessage = textChannel.sendMessage("Loading previous queue...").complete()
         checkOauth(resumeSetup.tracks[0].trackUrl)
         metricsManager.markTrackLoaded()
         link.loadItem(resumeSetup.tracks[0].trackUrl).subscribe(ResumeLLLoadHandler(this, loadingMessage, resumeSetup, 0, 0))
@@ -327,7 +340,13 @@ class GuildVoiceConnection(val guild: Guild) {
             cleanupPlayer()
             return
         } else if (failedAttempt > 1 && isRadio()) { // > 1 allows for 1 retry at the failed track first just incase.
-            setRadio(LofiRadioService.randomStation())
+            val station = LofiRadioService.randomStation()
+            if (station == null) {
+                sendMessageToChannel("Radio stations are currently unavailable, stopping radio.")
+                stopRadio()
+            } else {
+                setRadio(station)
+            }
             return
         }
 
@@ -456,22 +475,35 @@ class GuildVoiceConnection(val guild: Guild) {
         return lavalink.getLink(guild.idLong, region)
     }
 
-    private fun playTrack(track: BaseAudioTrack, after: (() -> Unit)? = null) {
+    internal fun playTrack(track: BaseAudioTrack, startPosition: Long? = null) {
         metricsManager.markTrackPlayed(autoplay, track.track.info.sourceName)
         logger.info(track.track.info.sourceName)
-        checkOauth(track.track.info.uri!!)
-        if (isInjectRequired(track.track.info.uri!!)) {
-            track.track.setUserData(mapOf(Pair("oauth-token", oauthConfig!!.accessToken)))
+        track.track.info.uri?.let { uri ->
+            checkOauth(uri)
+            if (isInjectRequired(uri)) {
+                oauthConfig?.accessToken?.let { token ->
+                    track.track.setUserData(mapOf("oauth-token" to token))
+                }
+            }
         }
-        getLink().createOrUpdatePlayer()
+        val update = getLink().createOrUpdatePlayer()
             .setVolume(volume)
             .setTrack(track.track)
-            .subscribe {
+        if (startPosition != null) {
+            val len = track.track.info.length
+            val clamped = if (len > 0) startPosition.coerceIn(0L, len) else startPosition.coerceAtLeast(0L)
+            update.setPosition(clamped)
+        }
+        update.subscribe(
+            {
                 if (lastTextChannel != null && getRepeatMode() != RepeatMode.REPEAT_ONE) {
                     sendNowPlayingUpdate()
                 }
-                after?.invoke() // Run the function if it's provided
+            },
+            { err ->
+                logger.error("Failed to play track in guild ${guild.id}", err)
             }
+        )
     }
 
     private fun updateLoadingMessage(loadingMessage: Message, tracks: List<Any>, index: Int, failedCount: Int) {
@@ -561,8 +593,14 @@ class GuildVoiceConnection(val guild: Guild) {
             trackProvider.shuffleQueue()
             sendNowPlayingUpdate(translator.translate("VOICE_TRACKS_SHUFFLED", guild.locale.locale))
         } else {
-            setRadio(LofiRadioService.randomStation())
-            sendNowPlayingUpdate(translator.translate("VOICE_RADIO_CHANGED", guild.locale.locale))
+            val station = LofiRadioService.randomStation()
+            if (station == null) {
+                sendMessageToChannel("Radio stations are currently unavailable, stopping radio.")
+                stopRadio()
+            } else {
+                setRadio(station)
+                sendNowPlayingUpdate(translator.translate("VOICE_RADIO_CHANGED", guild.locale.locale))
+            }
         }
     }
 
@@ -591,7 +629,7 @@ class GuildVoiceConnection(val guild: Guild) {
     }
 
     fun autoplayFail() {
-        lastTextChannel!!.sendMessage("Failed to load autoplay track, trying to load another.").queue()
+        lastTextChannel?.sendMessage("Failed to load autoplay track, trying to load another.")?.queue()
         nextTrack(false)
     }
 
@@ -633,7 +671,7 @@ class GuildVoiceConnection(val guild: Guild) {
 
     fun sendMessageToChannel(msg: String) {
         try {
-            lastTextChannel!!.sendMessage(msg).queue()
+            lastTextChannel?.sendMessage(msg)?.queue()
         } catch (e: Exception) {
             logger.error("Guild voice: could not send message to channel", e)
         }
@@ -647,24 +685,67 @@ class GuildVoiceConnection(val guild: Guild) {
         sendNowPlayingUpdate("")
     }
 
-    private fun sendNowPlayingUpdate(msg: String) {
-        val textChannel = lastTextChannel ?: return
-        // If we sent the last message in the channel then just edit it
-        textChannel.history.retrievePast(1).queue { m ->
-            val currentTrack = trackProvider.getNowPlaying() ?: return@queue
-            val lastMessage: Message? = m.firstOrNull()
-            val embed = FormattingUtils.getAudioTrackEmbed(currentTrack, volume, trackProvider.getRepeateMode(), autoplay, getNodeName())
+    private fun sendFreshNowPlaying(textChannel: MessageChannel, embed: net.dv8tion.jda.api.entities.MessageEmbed, msg: String) {
+        // Delete our last playing message and put a new one at the bottom
+        this.nowPlayingMessage?.delete()?.queue({}, { err ->
+            logger.warn("Failed to delete previous now playing message in guild ${guild.id}", err)
+        })
+        textChannel.sendMessageEmbeds(embed)
+            .addComponents(actionBar())
+            .addContent(msg)
+            .queue(
+                { this.nowPlayingMessage = it },
+                { err -> logger.warn("Failed to send now playing message in guild ${guild.id}", err) }
+            )
+    }
 
-            if (lastMessage != null && lastMessage.author.id == textChannel.jda.selfUser.id && lastMessage.embeds.isNotEmpty()) {
-                lastMessage.editMessageEmbeds(embed).setComponents(actionBar()).setContent(msg).queue { this.nowPlayingMessage = it }
-            } else {
-                // Delete our last playing message and put a new one at the bottom
-                this.nowPlayingMessage?.delete()?.queue({}, { println(it) })
-                textChannel.sendMessageEmbeds(embed)
-                    .addComponents(actionBar())
-                    .addContent(msg)
-                    .queue { this.nowPlayingMessage = it }
+    internal fun sendNowPlayingUpdate(msg: String) {
+        val textChannel = lastTextChannel ?: return
+        val canReadHistory = if (textChannel is GuildMessageChannel) {
+            if (!textChannel.canTalk() || !guild.selfMember.hasPermission(textChannel, Permission.MESSAGE_EMBED_LINKS)) {
+                return
             }
+            guild.selfMember.hasPermission(textChannel, Permission.MESSAGE_HISTORY)
+        } else {
+            true
+        }
+
+        if (!canReadHistory) {
+            val currentTrack = trackProvider.getNowPlaying() ?: return
+            val embed = FormattingUtils.getAudioTrackEmbed(currentTrack, volume, trackProvider.getRepeateMode(), autoplay, getNodeName())
+            sendFreshNowPlaying(textChannel, embed, msg)
+            return
+        }
+
+        try {
+            // If we sent the last message in the channel then just edit it
+            textChannel.history.retrievePast(1).queue(
+                { m ->
+                    val currentTrack = trackProvider.getNowPlaying() ?: return@queue
+                    val lastMessage: Message? = m.firstOrNull()
+                    val embed = FormattingUtils.getAudioTrackEmbed(currentTrack, volume, trackProvider.getRepeateMode(), autoplay, getNodeName())
+
+                    if (lastMessage != null && lastMessage.author.id == textChannel.jda.selfUser.id && lastMessage.embeds.isNotEmpty()) {
+                        lastMessage.editMessageEmbeds(embed)
+                            .setComponents(actionBar())
+                            .setContent(msg)
+                            .queue(
+                                { this.nowPlayingMessage = it },
+                                { err -> logger.warn("Failed to edit now playing message in guild ${guild.id}", err) }
+                            )
+                    } else {
+                        sendFreshNowPlaying(textChannel, embed, msg)
+                    }
+                },
+                { err ->
+                    logger.warn("Failed to retrieve channel history in guild ${guild.id}", err)
+                }
+            )
+        } catch (e: InsufficientPermissionException) {
+            logger.warn("Missing history permission when updating now playing in guild ${guild.id}", e)
+            val currentTrack = trackProvider.getNowPlaying() ?: return
+            val embed = FormattingUtils.getAudioTrackEmbed(currentTrack, volume, trackProvider.getRepeateMode(), autoplay, getNodeName())
+            sendFreshNowPlaying(textChannel, embed, msg)
         }
     }
 
@@ -688,8 +769,8 @@ class GuildVoiceConnection(val guild: Guild) {
         return ActionRow.of(items.toMutableList())
     }
 
-    fun getCurrentVoiceChannel() : VoiceChannel? {
-        return guild.selfMember.voiceState!!.channel?.asVoiceChannel()
+    fun getCurrentVoiceChannel(): AudioChannel? {
+        return guild.selfMember.voiceState?.channel
     }
 
     fun moveTrack(trackPos: Int, newPos: Int) {
@@ -706,14 +787,28 @@ class GuildVoiceConnection(val guild: Guild) {
     }
 
     fun reconnect() {
-        val pos = getPosition()?: 0
         val nowPlaying = nowPlaying()
-        getLink().destroy().block()
-        if (nowPlaying != null) {
-            playTrack(nowPlaying) { seek(pos, nowPlaying) }
-        } else {
-            // Force a getlink to be safe
-            getLink()
-        }
+        val link = getLink()
+        link.getPlayer()
+            .map { it.position }
+            .onErrorReturn(0L)
+            .defaultIfEmpty(0L)
+            .flatMap { pos ->
+                link.destroy()
+                    .onErrorComplete()
+                    .thenReturn(pos)
+            }
+            .subscribe(
+                { pos ->
+                    if (nowPlaying != null) {
+                        playTrack(nowPlaying, pos)
+                    } else {
+                        getLink()
+                    }
+                },
+                { err ->
+                    logger.warn("Failed to reconnect voice player for guild ${guild.id}", err)
+                }
+            )
     }
 }

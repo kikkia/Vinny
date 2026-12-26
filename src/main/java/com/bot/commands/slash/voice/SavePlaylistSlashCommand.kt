@@ -38,11 +38,15 @@ class SavePlaylistSlashCommand: VoiceSlashCommand() {
         trackList.add(nowPlaying)
         trackList.addAll(tracks)
 
-        if (guildScope) {
+        val created = if (guildScope) {
             playlistDAO.createPlaylistForGuild(command.guild!!.id, name, trackList)
         } else {
             playlistDAO.createPlaylistForUser(command.user.id, name, trackList)
         }
-        command.replySuccessTranslated("VOICE_PLAYLIST_CREATE")
+        if (created) {
+            command.replySuccessTranslated("VOICE_PLAYLIST_CREATE")
+        } else {
+            command.replyGenericError()
+        }
     }
 }

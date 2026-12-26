@@ -32,6 +32,8 @@ class R34Utils {
         val xxApiKey by lazy { VinnyConfig.instance().thirdPartyConfig?.r34ApiKey }
         val xxUserId by lazy { VinnyConfig.instance().thirdPartyConfig?.r34UserId }
 
+        private const val PAHEAL_MAX_TAGS = 3
+
         private val searchClient: CloseableHttpClient by lazy { buildPooledClient(4) }
         private val autocompleteClient: CloseableHttpClient by lazy { buildPooledClient(2) }
 
@@ -222,7 +224,7 @@ class R34Utils {
         @JvmStatic
         fun buildPahealUrl(query: String): String? {
             val tags = normalizeTags(query)
-            if (tags.isEmpty() || tags.any { isUnsafePahealTag(it) }) {
+            if (tags.isEmpty() || tags.size > PAHEAL_MAX_TAGS || tags.any { isUnsafePahealTag(it) }) {
                 return null
             }
             val encoded = tags.joinToString("%20") {

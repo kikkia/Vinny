@@ -1,5 +1,6 @@
 package com.bot.voice.radio
 
+import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
 
@@ -14,6 +15,6 @@ data class PlaylistItem(
     val endTime: OffsetDateTime
 ) {
     fun getCurrentTime(): Long {
-        return Instant.now().minusSeconds(startTime.toEpochSecond()).toEpochMilli()
+        return Duration.between(startTime.toInstant(), Instant.now()).toMillis().coerceAtLeast(0L)
     }
 }

@@ -57,7 +57,8 @@ object Main {
 
         // If nats is enabled, register subscribers
         if (config.rssConfig.enable) {
-            RssSubscriber(config)
+            val rssSubscriber = RssSubscriber(config)
+            Runtime.getRuntime().addShutdownHook(Thread({ rssSubscriber.close() }, "rss-subscriber-shutdown"))
         }
 
         // Populate at startup

@@ -6,6 +6,7 @@ import com.bot.models.RssChannelSubscription;
 import com.bot.models.RssProvider;
 import com.bot.models.RssSubscription;
 import com.bot.utils.Logger;
+import com.bot.utils.RssUtils;
 import com.zaxxer.hikari.HikariDataSource;
 import org.slf4j.MDC;
 
@@ -95,6 +96,7 @@ public class RssDAO {
                 statement.execute();
             }
         }
+        RssUtils.invalidateNsfwCache(subject, provider.getValue());
     }
 
     public void addSubscription(RssProvider provider, String subject, String channelId, String authorId, boolean nsfw) throws SQLException {
@@ -233,6 +235,7 @@ public class RssDAO {
                 statement.execute();
             }
         }
+        RssUtils.invalidateNsfwCache(subscription.getSubject(), subscription.getProvider().getValue());
         try (MDC.MDCCloseable sub_id = MDC.putCloseable("sub_id", subscription.getId() + "");
              MDC.MDCCloseable sub = MDC.putCloseable("subject", subscription.getSubject());
              MDC.MDCCloseable pro = MDC.putCloseable("provider", subscription.getProvider() + "")) {

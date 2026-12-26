@@ -15,18 +15,18 @@ class DefaultVolumeCommand : ModerationCommand() {
 
     @Trace(operationName = "executeCommand", resourceName = "dvolume")
     override fun executeCommand(commandEvent: CommandEvent) {
-        val newVolume: Int
+        val parsed = commandEvent.args.trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull()
+        if (parsed == null || parsed > 200 || parsed < 0) {
+            commandEvent.reply(commandEvent.client.warning + " You must enter a volume between 0 and 200")
+            return
+        }
         try {
-            newVolume = commandEvent.args.split(" ".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()[0].toInt()
-            if (newVolume > 200 || newVolume < 0) {
-                throw NumberFormatException()
-            }
-            if (!guildDAO.updateGuildVolume(commandEvent.guild.id, newVolume)) {
+            if (!guildDAO.updateGuildVolume(commandEvent.guild.id, parsed)) {
                 commandEvent.reply(commandEvent.client.error + " Something went wrong updating the default volume.")
                 metricsManager.markCommandFailed(this, commandEvent.author, commandEvent.guild)
                 return
             }
-            GuildVoiceProvider.getInstance().getGuildVoiceConnection(commandEvent.guild.idLong)?.setVolume(newVolume)
+            GuildVoiceProvider.getInstance().getGuildVoiceConnection(commandEvent.guild.idLong)?.setVolume(parsed)
             commandEvent.reactSuccess()
         } catch (e: NumberFormatException) {
             commandEvent.reply(commandEvent.client.warning + " You must enter a volume between 0 and 200")

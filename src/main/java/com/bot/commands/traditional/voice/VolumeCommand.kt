@@ -18,10 +18,18 @@ class VolumeCommand : VoiceCommand() {
             commandEvent.replyWarning("I am not connected to a voice channel.")
             return
         }
-        val newVolume: Int
+        val parsed = commandEvent.args.trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull()
+        if (parsed == null) {
+            commandEvent.replyWarning(
+                """
+    You can enter a volume between 0 and 200 to set.
+    Current volume: ${voiceConnection.getVolume()}
+    """.trimIndent()
+            )
+            return
+        }
         try {
-            newVolume = commandEvent.args.split(" ".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()[0].toInt()
-            voiceConnection.setVolume(newVolume)
+            voiceConnection.setVolume(parsed)
             commandEvent.reactSuccess()
         } catch (e: NumberFormatException) {
             commandEvent.replyWarning(

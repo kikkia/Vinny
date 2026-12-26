@@ -19,6 +19,7 @@ import com.jagrosh.jdautilities.command.impl.CommandClientImpl;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.channel.ChannelType;
+import net.dv8tion.jda.api.entities.channel.middleman.AudioChannel;
 import net.dv8tion.jda.api.events.GenericEvent;
 import net.dv8tion.jda.api.events.channel.ChannelCreateEvent;
 import net.dv8tion.jda.api.events.channel.ChannelDeleteEvent;
@@ -420,8 +421,13 @@ public class Bot extends ListenerAdapter {
 		}
 
 		// if there are no humans left, then leave
+		AudioChannel channel = conn.getCurrentVoiceChannel();
+		if (channel == null) {
+			conn.cleanupPlayer();
+			return;
+		}
 		int users = 0;
-		for (Member member : conn.getCurrentVoiceChannel().getMembers()) {
+		for (Member member : channel.getMembers()) {
 			if (!member.getUser().isBot())
 				users++;
 		}

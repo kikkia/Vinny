@@ -72,6 +72,9 @@ public class ShardingManager {
     private static volatile ShardingManager instance;
 
     private final Map<Integer, InternalShard> shards;
+    private final int numShards;
+    private final int startIndex;
+    private final int endIndex;
     private final ScheduledExecutorService executor;
     private final Bot bot;
     public ShardManager shardManager;
@@ -97,6 +100,9 @@ public class ShardingManager {
     // This adds a connection for each shard. Shards make it more efficient. ~1000 servers to shards is ideal
     // supportScript disables commands. Useful for running a supportScript simultaneously while the bot is going on prod
     private ShardingManager(int numShards, int startIndex, int endIndex) throws Exception {
+        this.numShards = numShards;
+        this.startIndex = startIndex;
+        this.endIndex = endIndex;
         VinnyConfig config = VinnyConfig.Companion.instance();
         waiter = new EventWaiter();
 
@@ -325,6 +331,45 @@ public class ShardingManager {
 
     public Map<Integer, InternalShard> getShards() {
         return shards;
+    }
+
+    public static int computeShardId(String guildId, int totalShards) {
+        if (totalShards <= 0) {
+            throw new IllegalArgumentException("totalShards must be positive");
+        }
+        long id = Long.parseUnsignedLong(guildId);
+        return (int) ((id >>> 22) % totalShards);
+    }
+
+    public int getTotalShards() {
+        return numShards;
+    }
+
+    public int getLocalStartShard() {
+        return startIndex;
+    }
+
+    public int getLocalEndShard() {
+        return endIndex;
+    }
+
+    public boolean ownsGuildShard(String guildId) {
+        if (numShards <= 0 || guildId == null) {
+            return false;
+        }
+        try {
+            int shardId = computeShardId(guildId, numShards);
+            return shardId >= startIndex && shardId <= endIndex;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    public InternalShard getLocalShardForGuild(String guildId) {
+        if (!ownsGuildShard(guildId)) {
+            return null;
+        }
+        return shards.get(computeShardId(guildId, numShards));
     }
 
     public void putShard(InternalShard shard) {shards.put(shard.getId(), shard);}

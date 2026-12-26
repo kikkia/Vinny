@@ -11,16 +11,12 @@ class CustomJDAVoiceUpdateListener(private val jdaVoiceUpdateListener: JDAVoiceU
     override fun onVoiceServerUpdate(update: VoiceDispatchInterceptor.VoiceServerUpdate) {
         val region = VoiceRegion.fromEndpoint(update.endpoint)
         metricsManager!!.markConnectedVoiceRegion(region.name)
-        guildVoiceProvider.getGuildVoiceConnection(update.guild).region = region
+        guildVoiceProvider.getGuildVoiceConnection(update.guild.idLong)?.region = region
         jdaVoiceUpdateListener.onVoiceServerUpdate(update)
     }
 
     override fun onVoiceStateUpdate(update: VoiceDispatchInterceptor.VoiceStateUpdate): Boolean {
         // We return true if a connection was previously established.
         return jdaVoiceUpdateListener.onVoiceStateUpdate(update)
-    }
-
-    private fun fromEndpoint(endpoint: String) : VoiceRegion {
-        return VoiceRegion.fromEndpoint(endpoint)
     }
 }
