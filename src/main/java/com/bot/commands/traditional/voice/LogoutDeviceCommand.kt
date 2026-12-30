@@ -18,16 +18,14 @@ class LogoutDeviceCommand : GeneralCommand() {
     }
 
     override fun executeCommand(commandEvent: CommandEvent?) {
-        val config = oauthConfigDAO.getOauthConfig(commandEvent!!.author.id)
-        if (config == null) {
+        val userId = commandEvent!!.author.id
+        val configs = oauthConfigDAO.getOauthConfigs(userId)
+        if (configs.isEmpty()) {
             commandEvent.replyWarning("I could not find any logged in account for you.")
             return
         }
-        oauthConfigDAO.removeConfig(config.userId)
-        val conn = GuildVoiceProvider.getInstance().getGuildVoiceConnection(commandEvent.guild.idLong)
-        if (conn?.oauthConfig?.userId == config.userId) {
-            conn.oauthConfig = null
-        }
+        oauthConfigDAO.removeConfig(userId)
+        GuildVoiceProvider.getInstance().removeOauthConfigsForUser(userId)
         commandEvent.reactSuccess()
     }
 }

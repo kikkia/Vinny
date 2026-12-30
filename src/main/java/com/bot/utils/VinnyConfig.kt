@@ -1,5 +1,6 @@
 package com.bot.utils
 
+import com.bot.db.models.OauthClientType
 import com.sksamuel.hoplite.ConfigLoaderBuilder
 import com.sksamuel.hoplite.addResourceSource
 import jdk.jfr.Enabled
@@ -74,7 +75,29 @@ data class VoiceConfig(val nodes: List<LavalinkNode>?,
                        val radioStationUrl: String,
                        val radioTrackUrl: String,
                        val oauthConfig: OauthProperties,
-                       val errorWebhook: String?)
+                       val vrOauthEnabled: Boolean = false,
+                       val vrOauthConfig: OauthProperties? = null,
+                       val errorWebhook: String?) {
+
+    fun isVrOauthActive(): Boolean {
+        return vrOauthEnabled && vrOauthConfig != null
+    }
+
+    fun enabledOauthClientTypes(): List<OauthClientType> {
+        return if (isVrOauthActive()) {
+            listOf(OauthClientType.TV, OauthClientType.VR)
+        } else {
+            listOf(OauthClientType.TV)
+        }
+    }
+
+    fun getOauthProperties(clientType: OauthClientType): OauthProperties? {
+        return when (clientType) {
+            OauthClientType.TV -> oauthConfig
+            OauthClientType.VR -> vrOauthConfig
+        }
+    }
+}
 
 data class LavalinkNode(val address: String,
                         val password: String,

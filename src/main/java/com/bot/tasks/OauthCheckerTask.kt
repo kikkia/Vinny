@@ -2,6 +2,7 @@ package com.bot.tasks
 
 import com.bot.commands.control.CommandControlEvent
 import com.bot.db.OauthConfigDAO
+import com.bot.db.models.OauthClientType
 import com.bot.db.models.OauthConfig
 import com.bot.i18n.Translator
 import com.bot.metrics.MetricsManager
@@ -18,11 +19,13 @@ import java.time.Instant
 
 class OauthCheckerTask(private val deviceCode: String,
                        private val interval: Long,
-                       val commandEvent: CommandControlEvent): Thread() {
+                       val commandEvent: CommandControlEvent,
+                       private val clientType: OauthClientType = OauthClientType.TV): Thread() {
     val client: CloseableHttpClient = HttpClients.createDefault()
     private val guildProvider = GuildVoiceProvider.getInstance()
     private val oauthDAO = OauthConfigDAO.getInstance()
-    private val oauthProperties = VinnyConfig.instance().voiceConfig.oauthConfig
+    private val oauthProperties = VinnyConfig.instance().voiceConfig.getOauthProperties(clientType)
+        ?: VinnyConfig.instance().voiceConfig.oauthConfig
     private val log = LoggerFactory.getLogger(OauthCheckerTask::class.java)
     private val metricsManager = MetricsManager.instance
     private val start = Instant.now()
@@ -54,7 +57,7 @@ class OauthCheckerTask(private val deviceCode: String,
 
                     else -> {
                         commandEvent.replyError(translator.translate("VOICE_LOGIN_GENERIC_ERROR", commandEvent.getGuild().locale.locale))
-                        log.error("Error with Oauth2 flow: {}", response.errorMessage)
+                        log.error("Error with {} Oauth2 flow: {}", clientType.name, response.errorMessage)
                         // Only one that may be our fault, not timeout or deny
                         metricsManager!!.markOauthComplete(false)
                     }
@@ -62,10 +65,19 @@ class OauthCheckerTask(private val deviceCode: String,
                 client.close()
                 return
             }
-            val conn = guildProvider.getGuildVoiceConnection(commandEvent.getGuild())
-            val newConfig = OauthConfig(commandEvent.getAuthorId(), response.refreshToken, response.accessToken, response.tokenType, response.tokenExpires, true)
-            conn.updateOauthConfig(newConfig)
+            val newConfig = OauthConfig(
+                commandEvent.getAuthorId(),
+                response.refreshToken,
+                response.accessToken,
+                response.tokenType,
+                response.tokenExpires,
+                true,
+                clientType
+            )
             oauthDAO.setOauthConfig(newConfig)
+            val conn = guildProvider.getGuildVoiceConnection(commandEvent.getGuild())
+            conn.updateOauthConfig(newConfig)
+            guildProvider.updateOauthConfigForUser(newConfig, commandEvent.getGuild().idLong)
             commandEvent.replySuccess(translator.translate("VOICE_LOGIN_COMPLETE", commandEvent.getGuild().locale.locale, commandEvent.getMember().effectiveName))
             metricsManager!!.markOauthComplete(true)
             client.close()

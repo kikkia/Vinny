@@ -3,6 +3,7 @@ package com.bot.voice
 import com.bot.commands.control.CommandControlEvent
 import com.bot.db.GuildDAO
 import com.bot.db.OauthConfigDAO
+import com.bot.db.models.OauthClientType
 import com.bot.db.models.OauthConfig
 import com.bot.db.models.ResumeAudioGuild
 import com.bot.exceptions.InvalidInputException
@@ -38,6 +39,7 @@ import reactor.kotlin.core.publisher.toMono
 import java.time.Instant
 import java.time.temporal.ChronoField
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 
 class GuildVoiceConnection(val guild: Guild) {
     val logger = Logger.getLogger(this::class.java.name)
@@ -55,7 +57,20 @@ class GuildVoiceConnection(val guild: Guild) {
     private var created = Instant.now()
     @Volatile
     var region: VoiceRegion? = null
-    var oauthConfig: OauthConfig? = null
+    private var _oauthConfigs: ConcurrentHashMap<OauthClientType, OauthConfig>? = ConcurrentHashMap()
+    val oauthConfigs: ConcurrentHashMap<OauthClientType, OauthConfig>
+        get() = _oauthConfigs ?: ConcurrentHashMap<OauthClientType, OauthConfig>().also { _oauthConfigs = it }
+    var oauthConfig: OauthConfig?
+        get() = oauthConfigs[OauthClientType.TV] ?: oauthConfigs.values.firstOrNull()
+        set(value) {
+            if (value == null) {
+                oauthConfigs.clear()
+            } else {
+                @Suppress("USELESS_ELVIS")
+                val type = value.clientType ?: OauthClientType.TV
+                oauthConfigs[type] = value
+            }
+        }
     var oauthConfigDAO = OauthConfigDAO.getInstance()
     var failedAttempt = 0
     val loginReqRegex = Regex(VinnyConfig.instance().voiceConfig.loginReqRegex)
@@ -128,7 +143,7 @@ class GuildVoiceConnection(val guild: Guild) {
 
     fun joinChannel(channel: AudioChannel) {
         if (channel == channel.guild.selfMember.voiceState?.channel && isConnected()) {
-            if (oauthConfig == null) {
+            if (!hasAllEnabledOauthConfigs()) {
                 findOauth(channel)
             }
             return
@@ -293,7 +308,12 @@ class GuildVoiceConnection(val guild: Guild) {
         volume = resumeSetup.volume
         volumeLocked = resumeSetup.volumeLocked
         if (resumeSetup.oauth != null) {
-            oauthConfig = oauthConfigDAO.getOauthConfig(resumeSetup.oauth)
+            val enabledTypes = VinnyConfig.instance().voiceConfig.enabledOauthClientTypes().toSet()
+            for (config in oauthConfigDAO.getOauthConfigs(resumeSetup.oauth)) {
+                if (config.healthy && config.clientType in enabledTypes) {
+                    updateOauthConfig(config)
+                }
+            }
         }
         try {
             joinChannel(channel)
@@ -481,8 +501,9 @@ class GuildVoiceConnection(val guild: Guild) {
         track.track.info.uri?.let { uri ->
             checkOauth(uri)
             if (isInjectRequired(uri)) {
-                oauthConfig?.accessToken?.let { token ->
-                    track.track.setUserData(mapOf("oauth-token" to token))
+                val userData = buildOauthUserData()
+                if (userData.isNotEmpty()) {
+                    track.track.setUserData(userData)
                 }
             }
         }
@@ -522,37 +543,71 @@ class GuildVoiceConnection(val guild: Guild) {
         return index % updateInterval == 0 || tracks.size == index
     }
 
+    internal fun buildOauthUserData(
+        enabledTypes: List<OauthClientType> = VinnyConfig.instance().voiceConfig.enabledOauthClientTypes()
+    ): Map<String, String> {
+        val data = LinkedHashMap<String, String>()
+        for (type in enabledTypes) {
+            oauthConfigs[type]?.accessToken?.let { token ->
+                data[type.userDataKey] = token
+            }
+        }
+        return data
+    }
+
+    fun hasOauthConfig(
+        enabledTypes: List<OauthClientType> = VinnyConfig.instance().voiceConfig.enabledOauthClientTypes()
+    ): Boolean {
+        return enabledTypes.any { oauthConfigs.containsKey(it) }
+    }
+
+    private fun hasAllEnabledOauthConfigs(
+        enabledTypes: List<OauthClientType> = VinnyConfig.instance().voiceConfig.enabledOauthClientTypes()
+    ): Boolean {
+        return enabledTypes.all { oauthConfigs.containsKey(it) }
+    }
+
+    fun getOauthConfig(clientType: OauthClientType): OauthConfig? {
+        return oauthConfigs[clientType]
+    }
+
+    fun removeOauthConfigsForUser(userId: String) {
+        oauthConfigs.entries.removeIf { it.value.userId == userId }
+    }
+
     private fun checkOauth(ident: String) {
         if (!isInjectRequired(ident)) {
             // can skip
             return
         }
 
-        if (oauthConfig != null) {
-            // Check for refresh
-            if (oauthConfig!!.needsRefresh()) {
+        val enabledTypes = VinnyConfig.instance().voiceConfig.enabledOauthClientTypes()
+        var refreshFailed = false
+
+        for (type in enabledTypes) {
+            val current = oauthConfigs[type] ?: continue
+            if (current.needsRefresh()) {
                 try {
-                    updateOauthConfig(Oauth2Utils.refreshAccessToken(oauthConfig!!))
+                    updateOauthConfig(Oauth2Utils.refreshAccessToken(current))
                 } catch (e: OauthRefreshException) {
-                    logger.warn("Failed to refresh cached oauth token for user ${oauthConfig?.userId}, searching channel for another", e)
-                    oauthConfig = null
-                    oauthRequired()
+                    logger.warn("Failed to refresh cached ${type.name} oauth token for user ${current.userId}, searching channel for another", e)
+                    oauthConfigs.remove(type)
+                    refreshFailed = true
                 }
             }
-        } else {
-            oauthRequired()
+        }
+
+        if (!hasOauthConfig(enabledTypes) || refreshFailed) {
+            findOauth()
+        }
+
+        if (!hasOauthConfig(enabledTypes)) {
+            throw OauthNotEnabledException("VOICE_NO_OAUTH_FOUND")
         }
     }
 
     private fun isInjectRequired(ident: String): Boolean {
         return ident.contains(loginReqProvider) || loginReqRegex.containsMatchIn(ident)
-    }
-
-    private fun oauthRequired() {
-        findOauth()
-        if (oauthConfig == null) {
-            throw OauthNotEnabledException("VOICE_NO_OAUTH_FOUND")
-        }
     }
 
     private fun findOauth() {
@@ -561,22 +616,31 @@ class GuildVoiceConnection(val guild: Guild) {
     }
 
     private fun findOauth(channel: AudioChannel) {
-        if (oauthConfig == null) {
-            // Search for a healthy oauth config to use for anyone in channel
-            // Refresh if needed, skipping unhealthy or failing configs.
-            for (m in channel.members) {
-                if (m.user.isBot) continue
-                var config = oauthConfigDAO.getOauthConfig(m.user.id)
-                if (config != null && config.healthy) {
-                    try {
-                        if (config.needsRefresh()) {
-                            config = Oauth2Utils.refreshAccessToken(config)
-                        }
-                        updateOauthConfig(config)
-                        return
-                    } catch (e: OauthRefreshException) {
-                        logger.warn("Failed to refresh oauth token for user ${m.user.id} in guild ${guild.id}, trying next member", e)
+        val enabledTypes = VinnyConfig.instance().voiceConfig.enabledOauthClientTypes()
+        val missingTypes = enabledTypes.filter { !oauthConfigs.containsKey(it) }.toMutableSet()
+        if (missingTypes.isEmpty()) {
+            return
+        }
+
+        // Search for healthy oauth configs to use for anyone in channel
+        // Refresh if needed, skipping unhealthy or failing configs.
+        for (m in channel.members) {
+            if (m.user.isBot) continue
+            val configs = oauthConfigDAO.getOauthConfigs(m.user.id)
+            for (rawConfig in configs) {
+                if (rawConfig.clientType !in missingTypes || !rawConfig.healthy) continue
+                var config = rawConfig
+                try {
+                    if (config.needsRefresh()) {
+                        config = Oauth2Utils.refreshAccessToken(config)
                     }
+                    updateOauthConfig(config)
+                    missingTypes.remove(config.clientType)
+                    if (missingTypes.isEmpty()) {
+                        return
+                    }
+                } catch (e: OauthRefreshException) {
+                    logger.warn("Failed to refresh ${config.clientType.name} oauth token for user ${m.user.id} in guild ${guild.id}, trying next member", e)
                 }
             }
         }
@@ -678,7 +742,9 @@ class GuildVoiceConnection(val guild: Guild) {
     }
 
     fun updateOauthConfig(config: OauthConfig) {
-        oauthConfig = config
+        @Suppress("USELESS_ELVIS")
+        val type = config.clientType ?: OauthClientType.TV
+        oauthConfigs[type] = config
     }
 
     private fun sendNowPlayingUpdate() {

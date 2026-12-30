@@ -13,16 +13,13 @@ class LogoutSlashCommand: VoiceSlashCommand(false) {
     }
 
     override fun runCommand(command: ExtSlashCommandEvent) {
-        val config = oauthConfigDAO.getOauthConfig(command.user.id)
-        if (config == null) {
+        val configs = oauthConfigDAO.getOauthConfigs(command.user.id)
+        if (configs.isEmpty()) {
             command.replyWarning("I could not find any logged in account for you.")
             return
         }
-        oauthConfigDAO.removeConfig(config.userId)
-        val conn = provider.getGuildVoiceConnection(command.guild!!.idLong)
-        if (conn?.oauthConfig?.userId == config.userId) {
-            conn.oauthConfig = null
-        }
+        oauthConfigDAO.removeConfig(command.user.id)
+        provider.removeOauthConfigsForUser(command.user.id)
         command.replySuccess("Successfully signed out")
     }
 }

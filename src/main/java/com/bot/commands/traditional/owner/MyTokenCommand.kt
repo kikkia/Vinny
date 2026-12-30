@@ -12,7 +12,16 @@ class MyTokenCommand: OwnerCommand() {
 
     override fun executeCommand(commandEvent: CommandEvent) {
         val dao = OauthConfigDAO.getInstance()
-        val cred = dao.getOauthConfig(commandEvent.author.id)
-        commandEvent.reply(cred!!.accessToken)
+        val creds = dao.getOauthConfigs(commandEvent.author.id)
+        if (creds.isEmpty()) {
+            commandEvent.replyWarning("No tokens found.")
+            return
+        }
+        val reply = if (creds.size == 1) {
+            creds.first().accessToken
+        } else {
+            creds.joinToString("\n") { "${it.clientType.name}: ${it.accessToken}" }
+        }
+        commandEvent.reply(reply)
     }
 }

@@ -28,15 +28,21 @@ class GuildVoiceProvider {
 
     fun updateOauthConfigForUser(config: OauthConfig, guildId: Long? = null) {
         for (conn in guildVoiceConnections.values) {
-            if (conn.oauthConfig?.userId == config.userId) {
+            if (conn.getOauthConfig(config.clientType)?.userId == config.userId) {
                 conn.updateOauthConfig(config)
             }
         }
         if (guildId != null) {
             val currentConn = guildVoiceConnections[guildId]
-            if (currentConn != null && currentConn.oauthConfig == null) {
+            if (currentConn != null && currentConn.getOauthConfig(config.clientType) == null) {
                 currentConn.updateOauthConfig(config)
             }
+        }
+    }
+
+    fun removeOauthConfigsForUser(userId: String) {
+        for (conn in guildVoiceConnections.values) {
+            conn.removeOauthConfigsForUser(userId)
         }
     }
 

@@ -1,8 +1,10 @@
 package voice
 
+import com.bot.db.models.OauthClientType
 import com.bot.db.models.OauthConfig
 import com.bot.i18n.Translator
 import com.bot.tasks.OauthPollResponse
+import com.bot.utils.Oauth2Utils
 import com.bot.utils.VinnyConfig
 import com.bot.voice.GuildVoiceConnection
 import com.bot.voice.GuildVoiceProvider
@@ -12,8 +14,10 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.mockito.Mockito.*
+import sun.misc.Unsafe
 import java.io.InputStreamReader
 import java.time.Instant
+import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 
 class VoiceOauthFixesTest {
@@ -117,19 +121,19 @@ class VoiceOauthFixesTest {
         val otherUser = OauthConfig("u2", "r2", "other-access", "Bearer", Instant.now().plusSeconds(3600), true)
 
         val matchingGuild1 = mock(GuildVoiceConnection::class.java)
-        `when`(matchingGuild1.oauthConfig).thenReturn(oldUser1)
+        `when`(matchingGuild1.getOauthConfig(OauthClientType.TV)).thenReturn(oldUser1)
 
         val matchingGuild2 = mock(GuildVoiceConnection::class.java)
-        `when`(matchingGuild2.oauthConfig).thenReturn(oldUser1)
+        `when`(matchingGuild2.getOauthConfig(OauthClientType.TV)).thenReturn(oldUser1)
 
         val otherUserGuild = mock(GuildVoiceConnection::class.java)
-        `when`(otherUserGuild.oauthConfig).thenReturn(otherUser)
+        `when`(otherUserGuild.getOauthConfig(OauthClientType.TV)).thenReturn(otherUser)
 
         val emptyCurrentGuild = mock(GuildVoiceConnection::class.java)
-        `when`(emptyCurrentGuild.oauthConfig).thenReturn(null)
+        `when`(emptyCurrentGuild.getOauthConfig(OauthClientType.TV)).thenReturn(null)
 
         val emptyOtherGuild = mock(GuildVoiceConnection::class.java)
-        `when`(emptyOtherGuild.oauthConfig).thenReturn(null)
+        `when`(emptyOtherGuild.getOauthConfig(OauthClientType.TV)).thenReturn(null)
 
         connections[1L] = matchingGuild1
         connections[2L] = matchingGuild2
@@ -144,5 +148,115 @@ class VoiceOauthFixesTest {
         verify(emptyCurrentGuild).updateOauthConfig(refreshedUser1)
         verify(otherUserGuild, never()).updateOauthConfig(refreshedUser1)
         verify(emptyOtherGuild, never()).updateOauthConfig(refreshedUser1)
+    }
+
+    @Test
+    fun testUpdateOauthConfigForUserSeparatesTvAndVrSlots() {
+        val provider = GuildVoiceProvider()
+        val field = GuildVoiceProvider::class.java.getDeclaredField("guildVoiceConnections")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val connections = field.get(provider) as ConcurrentHashMap<Long, GuildVoiceConnection>
+
+        val tvUser = OauthConfig("u1", "rt-tv", "at-tv", "Bearer", Instant.now().plusSeconds(3600), true, OauthClientType.TV)
+        val vrUser = OauthConfig("u2", "rt-vr", "at-vr", "Bearer", Instant.now().plusSeconds(3600), true, OauthClientType.VR)
+
+        val currentGuild = mock(GuildVoiceConnection::class.java)
+        `when`(currentGuild.getOauthConfig(OauthClientType.TV)).thenReturn(tvUser)
+        `when`(currentGuild.getOauthConfig(OauthClientType.VR)).thenReturn(null)
+
+        connections[10L] = currentGuild
+
+        provider.updateOauthConfigForUser(vrUser, 10L)
+
+        verify(currentGuild).updateOauthConfig(vrUser)
+    }
+
+    @Test
+    fun testSelectClientTypeForLoginRespectsMissingUnhealthyAndRandom() {
+        val tvHealthy = OauthConfig("u1", "r1", "a1", "Bearer", Instant.now().plusSeconds(3600), true, OauthClientType.TV)
+        val vrHealthy = OauthConfig("u1", "r2", "a2", "Bearer", Instant.now().plusSeconds(3600), true, OauthClientType.VR)
+        val tvUnhealthy = OauthConfig("u1", "r1", "a1", "Bearer", Instant.now().plusSeconds(3600), false, OauthClientType.TV)
+        val vrUnhealthy = OauthConfig("u1", "r2", "a2", "Bearer", Instant.now().plusSeconds(3600), false, OauthClientType.VR)
+
+        // Flag off -> always TV
+        assertEquals(
+            OauthClientType.TV,
+            Oauth2Utils.selectClientTypeForLogin(listOf(tvHealthy), listOf(OauthClientType.TV))
+        )
+
+        val both = listOf(OauthClientType.TV, OauthClientType.VR)
+
+        // Missing one -> pick missing
+        assertEquals(OauthClientType.VR, Oauth2Utils.selectClientTypeForLogin(listOf(tvHealthy), both))
+        assertEquals(OauthClientType.TV, Oauth2Utils.selectClientTypeForLogin(listOf(vrHealthy), both))
+
+        // One unhealthy -> pick unhealthy
+        assertEquals(OauthClientType.TV, Oauth2Utils.selectClientTypeForLogin(listOf(tvUnhealthy, vrHealthy), both))
+        assertEquals(OauthClientType.VR, Oauth2Utils.selectClientTypeForLogin(listOf(tvHealthy, vrUnhealthy), both))
+
+        // Neither configured -> random across TV and VR
+        val emptyRng = Random(42L)
+        val pickedWhenEmpty = (0..20).map {
+            Oauth2Utils.selectClientTypeForLogin(emptyList(), both, emptyRng)
+        }.toSet()
+        assertEquals(setOf(OauthClientType.TV, OauthClientType.VR), pickedWhenEmpty)
+
+        // Both healthy -> random across TV and VR
+        val bothRng = Random(42L)
+        val pickedWhenBothHealthy = (0..20).map {
+            Oauth2Utils.selectClientTypeForLogin(listOf(tvHealthy, vrHealthy), both, bothRng)
+        }.toSet()
+        assertEquals(setOf(OauthClientType.TV, OauthClientType.VR), pickedWhenBothHealthy)
+    }
+
+    @Test
+    fun testVrOauthFlagDefaultsOffAndConfigLoaded() {
+        val voiceConfig = VinnyConfig.instance().voiceConfig
+        assertFalse(voiceConfig.vrOauthEnabled)
+        assertNotNull(voiceConfig.vrOauthConfig)
+        assertEquals("PICO4", voiceConfig.vrOauthConfig?.device)
+        assertFalse(voiceConfig.isVrOauthActive())
+        assertEquals(listOf(OauthClientType.TV), voiceConfig.enabledOauthClientTypes())
+
+        val enabledCopy = voiceConfig.copy(vrOauthEnabled = true)
+        assertTrue(enabledCopy.isVrOauthActive())
+        assertEquals(listOf(OauthClientType.TV, OauthClientType.VR), enabledCopy.enabledOauthClientTypes())
+
+        val missingCredsCopy = voiceConfig.copy(vrOauthEnabled = true, vrOauthConfig = null)
+        assertFalse(missingCredsCopy.isVrOauthActive())
+        assertEquals(listOf(OauthClientType.TV), missingCredsCopy.enabledOauthClientTypes())
+    }
+
+    @Test
+    fun testBuildOauthUserDataAndRemoveUserConfigsRespectFlagAndOwnership() {
+        val unsafeField = Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        val unsafe = unsafeField.get(null) as Unsafe
+        val conn = unsafe.allocateInstance(GuildVoiceConnection::class.java) as GuildVoiceConnection
+
+        val tv = OauthConfig("u1", "rt-tv", "tv-access", "Bearer", Instant.now().plusSeconds(3600), true, OauthClientType.TV)
+        val vr = OauthConfig("u2", "rt-vr", "vr-access", "Bearer", Instant.now().plusSeconds(3600), true, OauthClientType.VR)
+
+        conn.updateOauthConfig(tv)
+        conn.updateOauthConfig(vr)
+
+        // Flag off -> only TV userData injected
+        assertEquals(mapOf("oauth-token" to "tv-access"), conn.buildOauthUserData(listOf(OauthClientType.TV)))
+        assertTrue(conn.hasOauthConfig(listOf(OauthClientType.TV)))
+
+        // Flag on -> both TV and VR userData injected
+        assertEquals(
+            mapOf("oauth-token" to "tv-access", "vr-oauth-token" to "vr-access"),
+            conn.buildOauthUserData(listOf(OauthClientType.TV, OauthClientType.VR))
+        )
+
+        // Removing u1 leaves u2's VR token intact
+        conn.removeOauthConfigsForUser("u1")
+        assertNull(conn.getOauthConfig(OauthClientType.TV))
+        assertEquals(vr, conn.getOauthConfig(OauthClientType.VR))
+        assertFalse(conn.hasOauthConfig(listOf(OauthClientType.TV)))
+        assertTrue(conn.hasOauthConfig(listOf(OauthClientType.TV, OauthClientType.VR)))
+        assertEquals(mapOf("vr-oauth-token" to "vr-access"), conn.buildOauthUserData(listOf(OauthClientType.TV, OauthClientType.VR)))
     }
 }

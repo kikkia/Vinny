@@ -8,7 +8,8 @@ class OauthConfig(val userId: String,
                   val accessToken: String,
                   val tokenType: String,
                   val expiry: Instant,
-                  var healthy: Boolean) {
+                  var healthy: Boolean,
+                  val clientType: OauthClientType = OauthClientType.TV) {
 
     // If expiry is within 10 mins, we should preemptive refresh
     fun needsRefresh() : Boolean {
@@ -22,7 +23,8 @@ class OauthConfig(val userId: String,
                     set.getString("access_token"),
                     set.getString("token_type"),
                     Instant.ofEpochMilli(set.getLong("expiry")),
-                    set.getBoolean("healthy"))
+                    set.getBoolean("healthy"),
+                    OauthClientType.fromDbValue(set.getString("client_type")))
         }
     }
 }

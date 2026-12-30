@@ -48,7 +48,7 @@ class PlayCommand: VoiceCommand() {
         var url = commandEvent.args.split(" ".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()[0]
         if (!url.matches(urlRegex.toRegex())) {
             var searchPrefix = voiceConfig.defaultSearchProvider
-            if (guildVoiceConnection.oauthConfig != null && !voiceConfig.forceDefaultSearch) {
+            if (guildVoiceConnection.hasOauthConfig() && !voiceConfig.forceDefaultSearch) {
                 searchPrefix = voiceConfig.loginSearchProvider
             }
             url = searchPrefix.plus(commandEvent.args)

@@ -101,7 +101,7 @@ class MetricsReporter : Runnable {
             } else {
                 metricsManager.markIdleVoiceConnection(link.node.name, conn.region?.name ?: "unknown")
             }
-            if (conn.oauthConfig == null) {
+            if (!conn.hasOauthConfig()) {
                 countWithoutOauth++
             }
             if (conn.isConnected()) {

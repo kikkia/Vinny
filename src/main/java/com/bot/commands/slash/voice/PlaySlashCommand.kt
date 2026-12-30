@@ -38,7 +38,7 @@ class PlaySlashCommand: VoiceSlashCommand() {
         var url = input!!.split(" ".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()[0]
         if (!url.matches(urlRegex.toRegex())) {
             var searchPrefix = voiceConfig.defaultSearchProvider
-            if (guildVoiceConnection.oauthConfig != null && !voiceConfig.forceDefaultSearch) {
+            if (guildVoiceConnection.hasOauthConfig() && !voiceConfig.forceDefaultSearch) {
                 searchPrefix = voiceConfig.loginSearchProvider
             }
             if (searchProvider?.isNotEmpty() == true) {

@@ -1,5 +1,6 @@
 package com.bot.db
 
+import com.bot.db.models.OauthClientType
 import com.bot.db.models.OauthConfig
 import com.bot.db.models.OauthConfig.Companion.mapSetToOauthConfig
 import com.bot.utils.DbHelpers.close
@@ -23,12 +24,13 @@ class OauthConfigDAO {
                 }
     }
 
-    fun getOauthConfig(id: String): OauthConfig? {
+    fun getOauthConfig(id: String, clientType: OauthClientType = OauthClientType.TV): OauthConfig? {
         try {
             write.connection.use { connection ->
-                val query = "SELECT * FROM `user_oauth_config` WHERE id = ?"
+                val query = "SELECT * FROM `user_oauth_config` WHERE id = ? AND client_type = ?"
                 connection.prepareStatement(query).use { statement ->
                     statement.setString(1, id)
+                    statement.setString(2, clientType.name)
                     statement.executeQuery().use { set ->
                         if (set.next()) {
                             return mapSetToOauthConfig(set)
@@ -37,9 +39,29 @@ class OauthConfigDAO {
                 }
             }
         } catch (e: SQLException) {
-            LOGGER.log(Level.SEVERE, "Failed to get oauth config for: $id")
+            LOGGER.log(Level.SEVERE, "Failed to get oauth config for: $id ($clientType)")
         }
         return null
+    }
+
+    fun getOauthConfigs(id: String): List<OauthConfig> {
+        val configs = ArrayList<OauthConfig>()
+        try {
+            write.connection.use { connection ->
+                val query = "SELECT * FROM `user_oauth_config` WHERE id = ?"
+                connection.prepareStatement(query).use { statement ->
+                    statement.setString(1, id)
+                    statement.executeQuery().use { set ->
+                        while (set.next()) {
+                            configs.add(mapSetToOauthConfig(set))
+                        }
+                    }
+                }
+            }
+        } catch (e: SQLException) {
+            LOGGER.log(Level.SEVERE, "Failed to get oauth configs for: $id", e)
+        }
+        return configs
     }
 
     fun getTotalOauthConfigs(healthy: Boolean): Int {
@@ -66,8 +88,8 @@ class OauthConfigDAO {
         try {
             write.connection.use { connection ->
                 val query = """
-                    INSERT INTO `user_oauth_config` (`id`, `refresh_token`, `access_token`, `token_type`, `expiry`, `healthy`) 
-                    VALUES (?, ?, ?, ?, ?, ?) 
+                    INSERT INTO `user_oauth_config` (`id`, `client_type`, `refresh_token`, `access_token`, `token_type`, `expiry`, `healthy`) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?) 
                         ON DUPLICATE KEY UPDATE 
                             `refresh_token` = VALUES(`refresh_token`),
                             `access_token` = VALUES(`access_token`),
@@ -77,11 +99,12 @@ class OauthConfigDAO {
                     """
                 connection.prepareStatement(query).use { statement ->
                     statement.setString(1, config.userId)
-                    statement.setString(2, config.refreshToken)
-                    statement.setString(3, config.accessToken)
-                    statement.setString(4, config.tokenType)
-                    statement.setLong(5, config.expiry.toEpochMilli())
-                    statement.setBoolean(6, config.healthy)
+                    statement.setString(2, config.clientType.name)
+                    statement.setString(3, config.refreshToken)
+                    statement.setString(4, config.accessToken)
+                    statement.setString(5, config.tokenType)
+                    statement.setLong(6, config.expiry.toEpochMilli())
+                    statement.setBoolean(7, config.healthy)
                     statement.execute()
                 }
             }

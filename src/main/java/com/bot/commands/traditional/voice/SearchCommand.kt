@@ -35,7 +35,7 @@ class SearchCommand(private val bot: Bot, private val eventWaiter: EventWaiter?)
         guildVoiceConnection.joinChannel(controlEvent)
 
         var searchPrefix = voiceConfig.defaultSearchProvider
-        if (guildVoiceConnection.oauthConfig != null && !voiceConfig.forceDefaultSearch) {
+        if (guildVoiceConnection.hasOauthConfig() && !voiceConfig.forceDefaultSearch) {
             searchPrefix = voiceConfig.loginSearchProvider
         }
         val search = searchPrefix.plus(commandEvent.args)
